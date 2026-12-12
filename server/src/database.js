@@ -160,6 +160,27 @@ export function createRepository(db, reportLimit = 5) {
   });
 
   return {
+    adminOverview(days) {
+      const entries = db.prepare(`SELECT COUNT(*) AS total,
+        COUNT(CASE WHEN moderation_status = 'review' THEN 1 END) AS pending,
+        COUNT(CASE WHEN module = 'worldbook' THEN 1 END) AS worldbook
+        FROM worldbook_entries`).get();
+      const latest = db.prepare(`SELECT username, role, created_at FROM users
+        ORDER BY created_at DESC, rowid DESC LIMIT 5`).all();
+      const totals = db.prepare(`SELECT (SELECT COUNT(*) FROM users) AS users,
+        (SELECT COUNT(*) FROM chat_messages) AS messages`).get();
+      const start = new Date(Date.now() + 8 * 3600000);
+      start.setUTCHours(-8, 0, 0, 0);
+      start.setUTCDate(start.getUTCDate() - days + 1);
+      const dailyCounts = table => new Map(db.prepare(`SELECT date(created_at, '+8 hours') AS day, COUNT(*) AS n
+        FROM ${table} WHERE created_at >= ? GROUP BY day`).all(start.toISOString()).map(row => [row.day, row.n]));
+      const users = dailyCounts('users'), messages = dailyCounts('chat_messages');
+      const trend = Array.from({length: days}, (_, i) => {
+        const day = new Date(start.getTime() + i * 86400000 + 8 * 3600000).toISOString().slice(0, 10);
+        return { day, users: users.get(day) || 0, messages: messages.get(day) || 0 };
+      });
+      return { entries, latest, totals, trend };
+    },
     createUser(user) {
       db.prepare('INSERT INTO users (id, username, password_hash, role, created_at, updated_at) VALUES (@id, @username, @passwordHash, @role, @createdAt, @updatedAt)').run(user);
       return getUserById.get(user.id);
@@ -187,6 +208,18 @@ export function createRepository(db, reportLimit = 5) {
     setUserRole(id, role) {
       const result = db.prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?").run(role, new Date().toISOString(), id);
       return result.changes ? getUserById.get(id) : null;
+    },
+    saveAdminEntry(entry) {
+      const other = db.prepare(`SELECT id FROM worldbook_entries WHERE module=@module
+        AND worldbook_name=@worldbookName AND uid=@uid AND id<>@id`).get(entry);
+      if (other) return null;
+      db.prepare(`INSERT INTO worldbook_entries (id,module,worldbook_name,uid,name,content,category,strategy_json,position_json,enabled,author_id,created_at,updated_at)
+        VALUES (@id,@module,@worldbookName,@uid,@name,@content,@category,@strategyJson,@positionJson,@enabled,@authorId,@createdAt,@updatedAt)
+        ON CONFLICT(id) DO UPDATE SET worldbook_name=excluded.worldbook_name,uid=excluded.uid,name=excluded.name,
+        content=excluded.content,category=excluded.category,strategy_json=excluded.strategy_json,
+        position_json=excluded.position_json,enabled=excluded.enabled,updated_at=excluded.updated_at`).run(entry);
+      return entryRow(db.prepare(`SELECT e.*, u.username AS author_name FROM worldbook_entries e
+        LEFT JOIN users u ON u.id=e.author_id WHERE e.id=?`).get(entry.id));
     },
     upsertWorldbookEntry(entry) {
       db.prepare(`INSERT INTO worldbook_entries (id,module,worldbook_name,uid,name,content,category,strategy_json,position_json,enabled,author_id,created_at,updated_at)

@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
-import net from 'node:net';
+import https from 'node:https';
+import { isIPv4 } from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CATEGORIES, ValidationError, validateItem, validateReport } from './validation.js';
 import { createRepository, openDatabase } from './database.js';
+import { bannableIp, requestNetwork } from './network.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 loadEnvFile(path.join(ROOT, '.env'));
@@ -94,22 +96,16 @@ function decodePathPart(value) {
   catch { const error = new Error('URL 中的条目 ID 不合法'); error.statusCode = 400; throw error; }
 }
 
-function corsOrigin(req) {
-  const origin = req.headers.origin;
-  if (!origin) return '*';
-  if (!allowedOrigins.size || allowedOrigins.has(origin)) return origin;
-  return null;
-}
-
 function send(req, res, status, value, headers = {}) {
-  const origin = corsOrigin(req);
-  if (!origin) status = 403, value = { error: '当前来源未获准访问' };
+  if (req.network.allowed && req.headers.origin) {
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.network.allowCookie) res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': origin || 'null',
-    'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Allow-Credentials': 'true',
+    'Cache-Control': 'no-store',
     'Vary': 'Origin',
     'X-Content-Type-Options': 'nosniff',
     ...headers,
@@ -144,14 +140,15 @@ function readBody(req) {
 }
 
 function reporterHash(req) {
-  const forwarded = trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
-  const address = forwarded || req.socket.remoteAddress || 'unknown';
   const agent = String(req.headers['user-agent'] || 'unknown');
-  return crypto.createHash('sha256').update(`${address}\n${agent}`).digest('hex');
+  return crypto.createHash('sha256').update(`${req.network.address}\n${agent}`).digest('hex');
 }
-function clientIp(req) {
-  const forwarded = trustProxy ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
-  return forwarded || req.socket.remoteAddress || 'unknown';
+
+function recordClientIp(req, user) {
+  const { clientIp } = req.network;
+  if (!clientIp) return;
+  repository.touchUserIp(user.id, clientIp);
+  user.last_ip = clientIp;
 }
 
 function publicSummary(item) {
@@ -160,8 +157,16 @@ function publicSummary(item) {
 }
 
 function cookieValue(req, name) {
+  if (!req.network.allowCookie) return '';
   const pair = String(req.headers.cookie || '').split(';').map(value => value.trim()).find(value => value.startsWith(`${name}=`));
-  return pair ? decodeURIComponent(pair.slice(name.length + 1)) : '';
+  try { return pair ? decodeURIComponent(pair.slice(name.length + 1)) : ''; }
+  catch { return ''; }
+}
+function sessionCookie(req, token = '') {
+  if (!req.network.allowCookie) return {};
+  const secure = req.network.secure ? '; Secure' : '';
+  const age = token ? Math.floor(SESSION_TTL_MS / 1000) : 0;
+  return { 'Set-Cookie': `arcadia_admin=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${secure}` };
 }
 function authToken(req) {
   const header = String(req.headers.authorization || '');
@@ -193,26 +198,20 @@ function sessionForToken(token) {
     return session;
   } catch (_) { return null; }
 }
-function isAdmin(req) {
-  const token = authToken(req);
-  const session = sessionForToken(token);
-  if (!session) return false;
-  const user = repository.getUser(session.userId);
-  return user?.role === 'admin';
-}
 function requireAdmin(req, res) {
   if (!ADMIN_PASSWORD) { send(req, res, 503, { error: '服务端尚未设置 ADMIN_PASSWORD' }); return false; }
   const user = currentUser(req);
   if (!user || !isAdminUser(user)) { send(req, res, 401, { error: '需要管理员登录' }); return false; }
   const ban = banError(req, user);
   if (ban) { send(req, res, 403, ban); return false; }
-  repository.touchUserIp(user.id, clientIp(req));
-  return true;
+  recordClientIp(req, user);
+  return user;
 }
 function currentUser(req) { const session = sessionForToken(authToken(req)); return session ? repository.getUser(session.userId) : null; }
 function requireUser(req, res) { const user = currentUser(req); if (!user) { send(req, res, 401, { error: '需要登录' }); return null; } return user; }
 function banError(req, user) {
-  const ipUntil = repository.getActiveIpBan(clientIp(req));
+  const { clientIp } = req.network;
+  const ipUntil = clientIp && repository.getActiveIpBan(clientIp);
   const accountUntil = user ? repository.getActiveUserBan(user.id) : null;
   if (ipUntil) return { error: '当前 IP 已被封禁', method: 'ip', until: ipUntil };
   if (accountUntil) return { error: '账号已被封禁', method: 'account', until: accountUntil };
@@ -223,71 +222,89 @@ function requireUserWithBan(req, res) {
   if (!user) return null;
   const ban = banError(req, user);
   if (ban) { send(req, res, 403, ban); return null; }
-  repository.touchUserIp(user.id, clientIp(req));
+  recordClientIp(req, user);
   return user;
 }
 function isAdminUser(user) { return user?.role === 'admin'; }
 function sendFile(res, filename, contentType) {
-  try { res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }); res.end(fs.readFileSync(filename)); }
+  try {
+    const file = fs.readFileSync(filename);
+    res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.end(file);
+  }
   catch { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); }
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+const adminFiles = new Map([
+  ...['shell', 'overview', 'users', 'content', 'chat'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
+  ['admin.css', 'text/css; charset=utf-8'], ['icons.svg', 'image/svg+xml'],
+  ['landscape.png', 'image/png'], ['crest.png', 'image/png'], ['portraits.png', 'image/png'],
+]);
+
+const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/logout']);
+async function handle(req, res, direct = false) {
+  req.network = requestNetwork(req, { allowedOrigins, trustProxy: !direct && trustProxy });
+  if (direct) req.network.allowCookie = false;
+  if (!req.network.allowed) return send(req, res, 403, { error: '当前来源未获准访问' });
+  let url;
+  try { url = new URL(req.url || '/', 'http://localhost'); }
+  catch { return send(req, res, 400, { error: '请求地址不合法' }); }
+  if (direct && !playerRoutes.has(url.pathname)) return send(req, res, 404, { error: '接口不存在' });
   const parts = url.pathname.split('/').filter(Boolean);
   const requestId = crypto.randomBytes(6).toString('hex');
   try {
     if (req.method === 'OPTIONS') return send(req, res, 204, null);
-    if (req.method === 'GET' && url.pathname === '/admin') return sendFile(res, path.join(ROOT, 'admin', 'index.html'), 'text/html; charset=utf-8');
-    if (req.method === 'GET' && ['/admin/users', '/admin/content', '/admin/chat'].includes(url.pathname)) {
-      const file = url.pathname === '/admin/chat' ? 'chat.html' : url.pathname === '/admin/users' ? 'users.html' : 'content.html';
-      return sendFile(res, path.join(ROOT, 'admin', file), 'text/html; charset=utf-8');
+    if (req.method === 'GET' && parts[0] === 'admin' && parts.length <= 2) {
+      const name = parts[1] || 'index';
+      if (['index', 'users', 'content', 'chat'].includes(name)) {
+        res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+        return sendFile(res, path.join(ROOT, 'admin', 'console.html'), 'text/html; charset=utf-8');
+      }
+      if (adminFiles.has(name)) return sendFile(res, path.join(ROOT, 'admin', name), adminFiles.get(name));
     }
-    if (req.method === 'POST' && url.pathname === '/api/admin/login') {
-      const ipBan = repository.getActiveIpBan(clientIp(req)); if (ipBan) return send(req, res, 403, { error: '当前 IP 已被封禁', until: ipBan });
+    if (req.method === 'POST' && (url.pathname === '/api/admin/login' || url.pathname === '/api/auth/login')) {
+      const adminLogin = url.pathname === '/api/admin/login';
+      const ipBan = banError(req); if (ipBan) return send(req, res, 403, ipBan);
       const body = await readBody(req);
       const username = typeof body.username === 'string' ? body.username.trim() : '';
       const account = repository.findUser(username);
       if (!account || hashPassword(body.password) !== account.password_hash) return send(req, res, 401, { error: '账号或密码错误' });
       const accountBan = repository.getActiveUserBan(account.id); if (accountBan) return send(req, res, 403, { error: '账号已被封禁', until: accountBan });
-      if (account.role !== 'admin') return send(req, res, 403, { error: '该账号不是管理员' });
+      if (adminLogin && !isAdminUser(account)) return send(req, res, 403, { error: '该账号不是管理员' });
       const token = issueSession(account);
-      repository.touchUserIp(account.id, clientIp(req));
-      return send(req, res, 200, { ok: true, token, user: repository.getUser(account.id) }, { 'Set-Cookie': `arcadia_admin=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}` });
+      recordClientIp(req, account);
+      return send(req, res, 200, { ...(adminLogin ? { ok: true } : {}), token, user: repository.getUser(account.id) }, sessionCookie(req, token));
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/register') {
-      const ipBan = repository.getActiveIpBan(clientIp(req)); if (ipBan) return send(req, res, 403, { error: '当前 IP 已被封禁', until: ipBan });
+      const ipBan = banError(req); if (ipBan) return send(req, res, 403, ipBan);
       const body = await readBody(req); const username = typeof body.username === 'string' ? body.username.trim() : '';
       if (!/^[\w-]{3,32}$/.test(username) || typeof body.password !== 'string' || body.password.length < 8) throw new ValidationError('用户名需为 3-32 位字母、数字、下划线或短横线，密码至少 8 位');
       if (repository.findUser(username)) return send(req, res, 409, { error: '用户名已存在' });
       const now = new Date().toISOString(); const user = repository.createUser({ id: crypto.randomUUID(), username, passwordHash: hashPassword(body.password), role: 'user', createdAt: now, updatedAt: now });
+      recordClientIp(req, user);
       return send(req, res, 201, { user });
-    }
-    if (req.method === 'POST' && url.pathname === '/api/auth/login') {
-      const ipBan = repository.getActiveIpBan(clientIp(req)); if (ipBan) return send(req, res, 403, { error: '当前 IP 已被封禁', until: ipBan });
-      const body = await readBody(req); const account = repository.findUser(String(body.username || '').trim());
-      if (!account || hashPassword(body.password) !== account.password_hash) return send(req, res, 401, { error: '账号或密码错误' });
-      const accountBan = repository.getActiveUserBan(account.id); if (accountBan) return send(req, res, 403, { error: '账号已被封禁', until: accountBan });
-      const token = issueSession(account);
-      repository.touchUserIp(account.id, clientIp(req));
-      return send(req, res, 200, { token, user: repository.getUser(account.id) }, { 'Set-Cookie': `arcadia_admin=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}` });
     }
     if (req.method === 'GET' && url.pathname === '/api/auth/me') {
       const user = currentUser(req);
       const ban = user && banError(req, user); if (ban) return send(req, res, 403, ban);
-      if (user) repository.touchUserIp(user.id, clientIp(req));
+      if (user) recordClientIp(req, user);
       return user ? send(req, res, 200, { user }) : send(req, res, 401, { error: '未登录' });
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
       sessions.delete(authToken(req));
-      return send(req, res, 200, { ok: true }, { 'Set-Cookie': 'arcadia_admin=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0' });
+      return send(req, res, 200, { ok: true }, sessionCookie(req));
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
       sessions.delete(cookieValue(req, 'arcadia_admin'));
-      return send(req, res, 200, { ok: true }, { 'Set-Cookie': 'arcadia_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
+      return send(req, res, 200, { ok: true }, sessionCookie(req));
     }
     if (url.pathname.startsWith('/api/admin/')) {
-      if (!requireAdmin(req, res)) return;
+      const admin = requireAdmin(req, res);
+      if (!admin) return;
+      if (req.method === 'GET' && url.pathname === '/api/admin/overview') {
+        const days = url.searchParams.get('days') === '30' ? 30 : 7;
+        return send(req, res, 200, repository.adminOverview(days));
+      }
       if (req.method === 'GET' && url.pathname === '/api/admin/chat/messages') {
         const status = ['all', 'published', 'hidden'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'all';
         const query = (url.searchParams.get('q') || '').trim().slice(0, 100);
@@ -329,7 +346,14 @@ const server = http.createServer(async (req, res) => {
         const filter = { query: (url.searchParams.get('q') || '').trim().slice(0, 100), status: url.searchParams.get('status') || '', limit: parseInteger(url.searchParams.get('limit'), 100, 1, 200), offset: parseInteger(url.searchParams.get('offset'), 0, 0, 1_000_000) };
         return send(req, res, 200, { total: repository.adminCount(filter), items: repository.adminList(filter) });
       }
-      if (req.method === 'GET' && url.pathname === '/api/admin/users') return send(req, res, 200, { users: repository.listUsers() });
+      if (req.method === 'GET' && url.pathname === '/api/admin/users') {
+        const users = repository.listUsers().map(user => {
+          const ip = bannableIp(user.last_ip);
+          const ip_bannable = Boolean(ip && user.id !== admin.id && ip !== req.network.clientIp);
+          return { ...user, ip_bannable, ...(!ip ? { ip_banned: false, ip_ban_until: null } : {}) };
+        });
+        return send(req, res, 200, { users });
+      }
       if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'users' && parts[4] === 'ban') {
         const id = decodePathPart(parts[3]);
         const target = repository.getUser(id);
@@ -345,18 +369,22 @@ const server = http.createServer(async (req, res) => {
           } else repository.clearUserBan(id);
           return send(req, res, 200, { user: repository.getUser(id), method, action: 'unban' });
         }
+        if (id === admin.id) return send(req, res, 403, { error: '不能封禁自己' });
         const until = banUntil(body.duration);
         if (method === 'ip') {
-          const ip = String(body.ip || target.last_ip || '').trim();
-          if (!ip || ip === 'unknown' || !net.isIP(ip)) return send(req, res, 400, { error: '该用户还没有有效的连接 IP，无法封禁 IP' });
+          const ip = bannableIp(target.last_ip);
+          if (!ip) return send(req, res, 400, { error: '该用户还没有可封禁的连接 IP' });
+          if (ip === req.network.clientIp) return send(req, res, 403, { error: '不能封禁自己当前的 IP' });
+          if (body.ip !== undefined && bannableIp(body.ip) !== ip) return send(req, res, 400, { error: 'IP 与用户最近连接地址不符' });
           repository.setIpBan(ip, until, String(body.reason || '').slice(0, 200));
         } else repository.setUserBan(id, until, 'account');
         return send(req, res, 200, { user: repository.getUser(id), method, until });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/ip-bans') {
         const body = await readBody(req);
-        const ip = String(body.ip || '').trim();
-        if (!ip || ip.length > 128 || /[\r\n]/.test(ip) || !net.isIP(ip)) throw new ValidationError('IP 地址不合法');
+        const ip = bannableIp(body.ip);
+        if (!ip) throw new ValidationError('IP 地址不合法或为回环地址');
+        if (ip === req.network.clientIp) return send(req, res, 403, { error: '不能封禁自己当前的 IP' });
         const until = banUntil(body.duration);
         repository.setIpBan(ip, until, String(body.reason || '').slice(0, 200));
         return send(req, res, 200, { ip, until });
@@ -369,11 +397,23 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && url.pathname === '/api/admin/worldbook') {
         const body = await readBody(req); const requestedModule = body.module; const module = requestedModule === 'workshop' || requestedModule === 'review' ? 'workshop' : 'worldbook'; const now = new Date().toISOString();
         const existing = body.id ? repository.getWorldbookEntry(String(body.id)) : null;
+        if (body.id && !existing) return send(req, res, 404, { error: '条目已不存在，请刷新' });
+        if ((existing && existing.module !== module) || (!existing && requestedModule === 'review')) {
+          return send(req, res, 409, { error: '请通过分区操作调整所属区域' });
+        }
+        const name = String(body.name || '').trim();
+        if (!name || name.length > 200) throw new ValidationError('条目名称需为 1 至 200 个字符');
         if (!CATEGORIES.includes(body.category || '商品')) throw new ValidationError('category 不是允许的分类');
-        const sameName = repository.findWorldbookByName(module, String(body.name || '').trim());
-        if (sameName && sameName.id !== body.id && sameName.authorId !== (existing?.authorId || body.authorId || null)) return send(req, res, 409, { error: `条目名称“${body.name}”已存在，上传者不同，不允许覆盖` });
-        const entryId = sameName && sameName.id !== body.id ? sameName.id : (body.id || crypto.randomUUID());
-        let item = repository.upsertWorldbookEntry({ id: entryId, module, worldbookName: String(body.worldbookName || ''), uid: String(body.uid || sameName?.uid || crypto.randomUUID()), name: String(body.name || '').slice(0, 200), content: String(body.content || '').slice(0, 20000), category: body.category || '商品', strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}), enabled: body.enabled === false ? 0 : 1, authorId: existing?.authorId || sameName?.authorId || body.authorId || null, createdAt: existing?.createdAt || sameName?.createdAt || body.createdAt || now, updatedAt: now });
+        const sameName = repository.findWorldbookByName(module, name);
+        if (sameName && sameName.id !== body.id) return send(req, res, 409, { error: '已有同名条目，请更换名称' });
+        const entry = { id: existing?.id || crypto.randomUUID(), module, name,
+          worldbookName: String(body.worldbookName || ''), uid: String(body.uid || existing?.uid || crypto.randomUUID()),
+          content: String(body.content || '').slice(0, 20000), category: body.category || '商品',
+          strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}),
+          enabled: body.enabled === false ? 0 : 1, authorId: existing ? existing.authorId : admin.id,
+          createdAt: existing?.createdAt || now, updatedAt: now };
+        let item = repository.saveAdminEntry(entry);
+        if (!item) return send(req, res, 409, { error: '该世界书中已存在此 UID' });
         if (item && (body.downloadCount !== undefined || body.likeCount !== undefined || body.reportCount !== undefined)) {
           item = repository.updateWorldbookStats(item.id, { downloadCount: nonNegativeInteger(body.downloadCount, item.downloadCount), likeCount: nonNegativeInteger(body.likeCount, item.likeCount), reportCount: nonNegativeInteger(body.reportCount, item.reportCount) });
         }
@@ -395,7 +435,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'users' && parts[4] === 'role') {
         const body = await readBody(req); if (!['user', 'admin'].includes(body.role)) throw new ValidationError('role 不合法');
-        const user = repository.setUserRole(parts[3], body.role); return user ? send(req, res, 200, { user }) : send(req, res, 404, { error: '用户不存在' });
+        const id = decodePathPart(parts[3]);
+        if (id === admin.id && body.role !== 'admin') return send(req, res, 403, { error: '不能降级自己的管理员权限' });
+        const user = repository.setUserRole(id, body.role); return user ? send(req, res, 200, { user }) : send(req, res, 404, { error: '用户不存在' });
       }
       if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'items') {
         const id = parts[3];
@@ -526,10 +568,26 @@ const server = http.createServer(async (req, res) => {
       ...(DEBUG_ERRORS ? { detail: String(error?.message || error), stack: String(error?.stack || '').split('\n').slice(0, 5).join('\n') } : {}),
     });
   }
-});
+}
 
-function shutdown() {
-  server.close(() => { repository.close(); process.exit(0); });
+const server = http.createServer(handle);
+const listeners = [server];
+const { DIRECT_HOST, DIRECT_TLS_CERT, DIRECT_TLS_KEY } = process.env;
+// Bind a separate interface, never a wildcard listener, and never substitute HTTP for TLS.
+if (DIRECT_HOST || DIRECT_TLS_CERT || DIRECT_TLS_KEY) {
+  if (!isIPv4(DIRECT_HOST || '') || DIRECT_HOST === '0.0.0.0' || DIRECT_HOST === HOST ||
+      !DIRECT_TLS_CERT || !DIRECT_TLS_KEY || HOST !== '127.0.0.1') {
+    throw Error('直连需要独立的 IPv4 绑定地址和完整的 TLS 证书配置，管理入口须绑定 127.0.0.1');
+  }
+  const direct = https.createServer({cert:fs.readFileSync(DIRECT_TLS_CERT), key:fs.readFileSync(DIRECT_TLS_KEY)},
+    (req, res) => handle(req, res, true));
+  listeners.push(direct);
+  direct.listen(PORT, DIRECT_HOST, () => console.log('Arcadia player HTTPS enabled'));
+}
+async function shutdown() {
+  await Promise.all(listeners.map(listener => new Promise(resolve => listener.close(resolve))));
+  repository.close();
+  process.exit(0);
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

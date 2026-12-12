@@ -17,6 +17,7 @@ test('chat HTTP authentication, cooldown, mute authorization and moderation', as
   const child = spawn(process.execPath, ['src/server.js'], {
     cwd: new URL('..', import.meta.url),
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATABASE_PATH: path.join(temp, 'test.sqlite'),
+      DIRECT_HOST: '', DIRECT_TLS_CERT: '', DIRECT_TLS_KEY: '', TRUST_PROXY: 'false',
       ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'test-admin-password', SESSION_SECRET: 'test-only-secret', ALLOWED_ORIGINS: '', DEBUG_ERRORS: 'false' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
