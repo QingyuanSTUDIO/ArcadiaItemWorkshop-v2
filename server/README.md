@@ -1,4 +1,4 @@
-# ArcadiaItemWorkshop Server
+# ArcadiaItemWorkshop v2 Server
 
 阿卡狄亚物品创意工坊的 SQLite API 底座，面向 Debian 12 + 宝塔 Nginx 部署。
 
@@ -17,7 +17,7 @@
 
 ## 本地启动
 
-安装 Node.js 20 LTS，然后：
+使用 Node.js 22，然后：
 
 ```bash
 cd server
@@ -26,40 +26,37 @@ npm test
 npm start
 ```
 
-服务默认监听 `0.0.0.0:8787`，数据库位于 `data/workshop.sqlite`。测试时可通过 `http://服务器公网IP:8787/api/health` 访问。
+v2 默认监听 `127.0.0.1:9191`，独立数据库位于 `server/data/workshop-v2.sqlite`。在服务器本机访问 `http://127.0.0.1:9191/api/health`，确认 `ok` 为 `true` 且 `service` 为 `arcadia-item-workshop-v2`。不要复用旧项目的目录、环境变量或数据库。
 
 ### 后台持久运行（PM2）
 
-在服务器的 `server` 目录执行一次：
+在独立的 v2 仓库的 `server` 目录中，先按下方说明配置 `.env`。使用现有的 Node.js 22 和 PM2，以项目运行用户执行：
 
 ```bash
-npm install -g pm2
 npm install --omit=dev
 pm2 start ecosystem.config.cjs
-pm2 save
-pm2 startup
+curl -fsS http://127.0.0.1:9191/api/health
 ```
 
-执行 `pm2 startup` 后，复制它输出的那一整行命令再执行一次。之后服务会自动后台运行、崩溃重启，并在服务器重启后恢复。常用命令：
+PM2 配置固定使用上述地址、端口和独立数据库；直接启动时可通过环境变量覆盖。若已用宝塔添加项目，不要再次在命令行启动。常用命令：
 
 ```bash
 pm2 status
-pm2 logs arcadia-item-workshop
-pm2 restart arcadia-item-workshop
-pm2 stop arcadia-item-workshop
+pm2 logs arcadia-item-workshop-v2
+pm2 restart arcadia-item-workshop-v2
+pm2 stop arcadia-item-workshop-v2
 ```
 
 ## 宝塔部署
 
-1. 在宝塔安装 Node.js 20 LTS 和 Nginx。
-2. 将 `server` 上传到服务器，例如 `/www/wwwroot/arcadia-workshop/server`。
-3. 在项目目录执行 `npm install --omit=dev`。
-4. 使用宝塔 Node 项目管理器运行 `npm start`。
-5. 将域名反向代理到 `http://127.0.0.1:8787`。
-6. 为域名申请 HTTPS 证书。
-7. 复制 `.env.example` 为 `.env`，设置 `ADMIN_PASSWORD`，把 `ALLOWED_ORIGINS` 改为实际前端来源，并在宝塔环境变量中配置这些值。
+1. 使用 Node.js 22 和 Nginx。确认本机 TCP 9191 未被占用，保留其他项目。
+2. 从 GitHub 克隆 `QingyuanSTUDIO/ArcadiaItemWorkshop-v2` 的 `main` 分支到独立目录，例如 `/www/wwwroot/ArcadiaItemWorkshop-v2`。不要把仓库作为静态站点发布。
+3. 在 `server` 目录复制 `.env.example` 为 `.env`。首次启动前设置独立的 `ADMIN_PASSWORD`、`SESSION_SECRET`，将 `ALLOWED_ORIGINS` 改为实际酒馆页面来源，多个来源用英文逗号分隔。不要提交 `.env`。
+4. 在 `server` 目录执行 `npm install --omit=dev`。用上面的 PM2 配置，或在宝塔 PM2 管理器单独添加 `arcadia-item-workshop-v2`，启动文件 `src/server.js`，运行目录为 `server`，确保该用户可以写入 `data`。
+5. 在服务器本机验证健康接口。为 v2 设置独立的 HTTPS 域名，反向代理到 `http://127.0.0.1:9191`，不需要对公网开放 9191。客户端填写 HTTPS 地址。
+6. 更新时在 v2 仓库运行 `git pull --ff-only origin main`，按需更新依赖，仅重启 v2 进程并检查健康接口。
 
-管理员页面：`http://服务器公网IP:8787/admin`；用户管理：`http://服务器公网IP:8787/admin/users`。
+管理员页面路径：`/admin`；用户管理：`/admin/users`。仅通过受信任的 HTTPS 入口访问。
 
 首次启动时，如果数据库还没有用户，会使用 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 自动创建管理员账号。后续普通用户可通过 `POST /api/auth/register` 注册。世界书模块接口为 `/api/worldbook`，创意工坊模块接口为 `/api/worldbook/workshop`，均需登录。
 

@@ -9,18 +9,18 @@ import { createRepository, openDatabase } from './database.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 loadEnvFile(path.join(ROOT, '.env'));
-const PORT = parseInteger(process.env.PORT, 8787, 1, 65535);
-// 监听所有网卡，便于测试阶段通过服务器公网 IP 访问；正式部署仍建议放在 Nginx/HTTPS 后面。
-const HOST = process.env.HOST || '0.0.0.0';
+const PORT = parseInteger(process.env.PORT, 9191, 1, 65535);
+// v2 默认仅供本机和 HTTPS 反向代理访问。
+const HOST = process.env.HOST || '127.0.0.1';
 const MAX_BODY_BYTES = 128 * 1024;
 const allowedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
 const trustProxy = process.env.TRUST_PROXY === 'true';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const SESSION_SECRET = process.env.SESSION_SECRET || ADMIN_PASSWORD || 'arcadia-item-workshop-session-secret';
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = parseInteger(process.env.SESSION_TTL_HOURS, 24 * 30, 1, 24 * 365) * 60 * 60 * 1000;
 const DEBUG_ERRORS = process.env.DEBUG_ERRORS === 'true';
 const sessions = new Map();
-const repository = createRepository(openDatabase(process.env.DATABASE_PATH || path.join(ROOT, 'data', 'workshop.sqlite')));
+const repository = createRepository(openDatabase(process.env.DATABASE_PATH || path.join(ROOT, 'data', 'workshop-v2.sqlite')));
 const hashPassword = value => crypto.createHash('sha256').update(String(value)).digest('hex');
 if (ADMIN_PASSWORD && repository.listUsers().length === 0) {
   const now = new Date().toISOString();
@@ -483,7 +483,7 @@ const server = http.createServer(async (req, res) => {
       return send(req, res, 404, { error: '聊天接口不存在' });
     }
     if (req.method === 'GET' && url.pathname === '/api/health') {
-      return send(req, res, 200, { ok: true, service: 'arcadia-item-workshop', version: '0.1.0' });
+      return send(req, res, 200, { ok: true, service: 'arcadia-item-workshop-v2', version: '0.1.0' });
     }
     if (req.method === 'GET' && url.pathname === '/api/items') {
       const category = url.searchParams.get('category') || '';

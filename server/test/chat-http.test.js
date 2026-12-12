@@ -37,6 +37,10 @@ test('chat HTTP authentication, cooldown, mute authorization and moderation', as
     const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, ...await r.json() };
   }
+  const health = await api('/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.ok, true);
+  assert.equal(health.service, 'arcadia-item-workshop-v2');
   assert.equal((await api('/api/chat/messages')).status, 401);
   const admin = await api('/api/auth/login', '', { username: 'admin', password: 'test-admin-password' });
   const registered = await api('/api/auth/register', '', { username: 'visitor', password: 'visitor-password' });
