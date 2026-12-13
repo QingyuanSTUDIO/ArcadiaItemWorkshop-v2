@@ -42,7 +42,7 @@ test('only exact pairs from the eleven categories are publishable; the outer eig
 
 test('public vocabulary is unwrapped; admin appends are validated and serialize on expectedRevision', async t => {
   const { api, admin, alice } = await startLocalApi(t);
-  assert.equal((await api('/api/health')).version, '2.16.0');
+  assert.equal((await api('/api/health')).version, '2.17.0');
   const initial = { revision: 1, ...seed, itemTypeFilter: true };
   assert.deepEqual(await api(vocabulary), initial);
   for (const token of ['', alice]) await api(append, token, type, 401);

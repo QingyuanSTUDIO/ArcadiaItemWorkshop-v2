@@ -2,8 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { equippedTitle } from './creator.js';
 import { validateStoredWorkshopProduct, validateWorkshopContent } from './workshop-vocabulary.js';
 
+export function isWorkshopQueue(module) {
+  return module === 'review' || module === 'delisted';
+}
+
 export function installWorkshopInteractions(db) {
   db.transaction(() => {
+    // Keep the legacy two-state CHECK. A delisted work can never match a published query or creator total.
+    if (!db.pragma('table_info(worldbook_entries)').some(column => column.name === 'delisted')) {
+      db.exec(`ALTER TABLE worldbook_entries ADD COLUMN delisted INTEGER NOT NULL DEFAULT 0
+        CHECK(delisted = 0 OR (delisted = 1 AND module = 'workshop' AND moderation_status = 'review'))`);
+    }
     // SQLite cannot extend the legacy CHECK constraint in place.
     const schema = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='worldbook_reactions'`).get();
     const migrate = schema && !schema.sql.includes('dislike');
@@ -18,6 +27,7 @@ export function installWorkshopInteractions(db) {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS idx_workshop_vote ON worldbook_reactions(entry_id, user_id)
         WHERE reaction IN ('like', 'dislike');
+      CREATE INDEX IF NOT EXISTS idx_workshop_dislikes ON worldbook_reactions(entry_id) WHERE reaction = 'dislike';
       CREATE TABLE IF NOT EXISTS workshop_collectors (
         entry_id TEXT NOT NULL REFERENCES worldbook_entries(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -176,8 +186,13 @@ export function createWorkshop(db, entryRow, points, readVocabulary) {
         VALUES (?, ?, ?, ?)`).run(id, userId, next, now);
       // Counters may contain historical or admin-set totals. Apply only this user's delta.
       const delta = type => Number(next === type) - Number(old === type);
-      db.prepare(`UPDATE worldbook_entries SET like_count = MAX(0, like_count + ?),
-        dislike_count = MAX(0, dislike_count + ?) WHERE id = ?`).run(delta('like'), delta('dislike'), id);
+      // The unique vote index gives one live vote per account. Only a new dislike can reopen review.
+      db.prepare(`UPDATE worldbook_entries SET like_count = MAX(0, like_count + @likes),
+        dislike_count = MAX(0, dislike_count + @dislikes),
+        moderation_status = CASE WHEN @dislikes > 0 AND
+          (SELECT COUNT(*) FROM worldbook_reactions WHERE entry_id = @id AND reaction = 'dislike') > 15
+          THEN 'review' ELSE moderation_status END WHERE id = @id`)
+        .run({ id, likes: delta('like'), dislikes: delta('dislike') });
     }
     return { kind: 'accepted', item: itemFor(id, userId) };
   });

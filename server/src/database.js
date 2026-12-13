@@ -5,7 +5,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { parseWorkshopPackage, productCategory, validateWorkshopContent } from './workshop-vocabulary.js';
 import { createWorkshopVocabularyStore, installWorkshopVocabulary } from './workshop-vocabulary-store.js';
-import { createWorkshop, entryTimestamp, installWorkshopInteractions } from './workshop.js';
+import { createLicenseUpdates } from './license-updates.js';
+import { createWorkshop, entryTimestamp, installWorkshopInteractions, isWorkshopQueue } from './workshop.js';
 import { createCreatorStore, equippedTitle, installCreatorTitles } from './creator.js';
 import { createPointStore, MAX_POINTS } from './points.js';
 import { createDefaultItemStore, installDefaultItems } from './default-items.js';
@@ -78,12 +79,17 @@ const worldbookOrders = new Map([
 ]);
 
 function worldbookQuery({ module, worldbookName, category, productCategory, itemType, authorId, author, query, tags = [], match, quality, sort, includeReview }) {
-  const params = { module: module === 'review' ? 'workshop' : module };
+  const queue = isWorkshopQueue(module);
+  const params = { module: queue ? 'workshop' : module };
   const conditions = ['e.module = @module'];
-  if (includeReview) conditions.push(`e.moderation_status IN ('published', 'review')`);
+  if (module === 'workshop' && includeReview && authorId) conditions.push(`e.moderation_status IN ('published', 'review')`);
   else {
     conditions.push('e.moderation_status = @status');
-    params.status = module === 'review' ? 'review' : 'published';
+    params.status = queue ? 'review' : 'published';
+    if (queue) {
+      conditions.push('e.delisted = @delisted');
+      params.delisted = Number(module === 'delisted');
+    }
   }
   if (worldbookName) { conditions.push('e.worldbook_name = @worldbookName'); params.worldbookName = worldbookName; }
   if (category) { conditions.push('e.category = @category'); params.category = category; }
@@ -301,7 +307,7 @@ export function createRepository(db, reportLimit = 5) {
     position: parseJsonObject(row.position_json), enabled: Boolean(row.enabled), authorId: row.author_id,
     authorName: row.author_name || '', downloadCount: Number(row.download_count) || 0,
     likeCount: Number(row.like_count) || 0, dislikeCount: Number(row.dislike_count) || 0,
-    reportCount: Number(row.report_count) || 0, moderationStatus: row.moderation_status || 'published',
+    reportCount: Number(row.report_count) || 0, moderationStatus: row.delisted ? 'delisted' : row.moderation_status || 'published',
     createdAt: row.created_at, updatedAt: row.updated_at,
   });
   const mainItem = db.prepare('SELECT package_json FROM default_items WHERE id = ?').pluck();
@@ -386,7 +392,7 @@ export function createRepository(db, reportLimit = 5) {
     sessionRevoked(digest) { return !!db.prepare('SELECT 1 FROM revoked_sessions WHERE digest = ?').get(digest); },
     adminOverview(days) {
       const entries = db.prepare(`SELECT COUNT(*) AS total,
-        COUNT(CASE WHEN moderation_status = 'review' THEN 1 END) AS pending,
+        COUNT(CASE WHEN module = 'workshop' AND moderation_status = 'review' AND delisted = 0 THEN 1 END) AS pending,
         COUNT(CASE WHEN module = 'worldbook' THEN 1 END) AS worldbook,
         COUNT(CASE WHEN module = 'workshop' AND moderation_status = 'published' THEN 1 END) AS workshop,
         (SELECT COUNT(*) FROM default_items) AS defaults,
@@ -490,6 +496,7 @@ export function createRepository(db, reportLimit = 5) {
       return residentEntries.save(body);
     }).immediate,
     getWorkshopVocabulary: vocabulary.read,
+    licenseUpdates: createLicenseUpdates(db, vocabulary.read),
     appendWorkshopVocabulary: vocabulary.append,
     collectWorkshopEntry: workshop.collect,
     saveWorkshopEntry: workshop.save,
@@ -569,13 +576,21 @@ export function createRepository(db, reportLimit = 5) {
       db.prepare('UPDATE worldbook_entries SET download_count = ?, like_count = ?, report_count = ? WHERE id = ?').run(stats.downloadCount, stats.likeCount, stats.reportCount, id);
       return this.getWorldbookEntry(id);
     },
-    transferWorldbookEntry(id, targetModule) {
+    transferWorldbookEntry: db.transaction(function (id, targetModule) {
       const source = db.prepare('SELECT * FROM worldbook_entries WHERE id = ?').get(id);
       if (!source) return { kind: 'missing' };
-      const module = targetModule === 'review' ? 'workshop' : targetModule;
-      const moderationStatus = targetModule === 'review' ? 'review' : 'published';
+      const queue = isWorkshopQueue(targetModule);
+      const module = queue ? 'workshop' : targetModule;
+      const moderationStatus = queue ? 'review' : 'published';
       if (!['worldbook', 'workshop'].includes(module)) return { kind: 'invalid' };
+      if (targetModule === 'delisted' && source.module !== 'workshop') return { kind: 'invalid' };
       if (targetModule === 'workshop') validateWorkshopContent(source.content, vocabulary.read());
+      // Moderation changes the exact work in place, even when legacy names are ambiguous.
+      if (source.module === module) {
+        const row = db.prepare(`UPDATE worldbook_entries SET moderation_status = ?, delisted = ?, updated_at = ?
+          WHERE id = ? RETURNING *`).get(moderationStatus, Number(targetModule === 'delisted'), entryTimestamp(source.updated_at), id);
+        return { kind: 'ok', item: entryRow(row) };
+      }
       const targetByName = db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND name = ? LIMIT 1').get(module, source.name);
       const target = targetByName || db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND worldbook_name = ? AND uid = ? LIMIT 1').get(module, source.worldbook_name, source.uid);
       if (target && target.author_id !== source.author_id) return { kind: 'conflict' };
@@ -591,10 +606,10 @@ export function createRepository(db, reportLimit = 5) {
         ON CONFLICT(id) DO UPDATE SET module=excluded.module,worldbook_name=excluded.worldbook_name,uid=excluded.uid,
           name=excluded.name,content=excluded.content,category=excluded.category,strategy_json=excluded.strategy_json,
           position_json=excluded.position_json,enabled=excluded.enabled,author_id=excluded.author_id,
-          updated_at=excluded.updated_at,moderation_status=excluded.moderation_status`)
+          updated_at=excluded.updated_at,moderation_status=excluded.moderation_status,delisted=0`)
         .run({ ...source, id: idToUse, module, updated_at: entryTimestamp(target?.updated_at), moderation_status: moderationStatus });
       return { kind: 'ok', item: this.getWorldbookEntry(idToUse) };
-    },
+    }).immediate,
     getWorldbookEntry(id) { const row = db.prepare('SELECT * FROM worldbook_entries WHERE id = ?').get(id); return row ? entryRow(row) : null; },
     findWorldbookByName(module, name) { const row = db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND name = ? LIMIT 1').get(module, name); return row ? entryRow(row) : null; },
     deleteWorldbookEntry(id, module = null, authorId = null) {

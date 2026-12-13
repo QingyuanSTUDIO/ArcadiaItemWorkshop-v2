@@ -188,7 +188,7 @@ details p {margin:10px 0 17px}
 .compare strong {color:var(--accent);font-size:13px}
 .compare b {display:block;margin:10px 0 3px}
 .compare p {max-height:32dvh;white-space:pre-wrap;overflow:auto;color:var(--ink);margin:10px 0 0}
-#defaultDetail h2 {font-size:19px}
+.product-detail h2 {font-size:19px}
 #editDefault {border-color:#abcdca;color:var(--accent)}
 .product-form {scroll-margin-top:14px}
 .product-form .wide {grid-column:1/-1}
@@ -221,22 +221,33 @@ details p {margin:10px 0 17px}
 .field-diff label {grid-template-columns:18px auto;align-items:center;cursor:pointer;margin:8px 0}
 .field-diff label span {grid-column:2;font-weight:400;white-space:pre-wrap;line-height:1.7}
 .field-diff input {min-height:18px;accent-color:var(--accent);margin:0;padding:0}
-#defaultDetail .hint {margin-top:8px;line-height:1.7}
+.product-detail .hint {margin-top:8px;line-height:1.7}
 .product-facts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:17px;padding-block:20px;margin-top:16px;border-block:1px solid var(--line)}
-#defaultDetail dt {font-size:13px}
-#defaultDetail dd {text-align:left;margin-top:4px;font-weight:550}
+.product-detail dt {font-size:13px}
+.product-detail dd {text-align:left;margin-top:4px;font-weight:550}
 .product-tags {margin-top:18px;gap:6px}
 .product-tags .badge {white-space:normal}
-#defaultDetail h3 {font-size:15px;margin:20px 0 7px}
-#defaultDetail ul {padding-left:19px;margin:0;line-height:1.9}
-#defaultDetail li::marker {color:var(--accent)}
-#defaultDetail details {border-top:1px solid var(--line);margin-top:18px}
-#defaultDetail summary {color:var(--ink);font-size:15px;padding:14px 0}
+.product-detail h3 {font-size:15px;margin:20px 0 7px}
+.product-detail ul {padding-left:19px;margin:0;line-height:1.9}
+.product-detail li::marker {color:var(--accent)}
+.product-detail details {border-top:1px solid var(--line);margin-top:18px}
+.product-detail summary {color:var(--ink);font-size:15px;padding:14px 0}
 .product-copy {display:grid;gap:12px;font-size:14px;color:var(--ink)}
-#defaultDetail>.product-copy {margin-top:16px}
+.product-detail>.product-copy {margin-top:16px}
 .product-copy div {display:grid;grid-template-columns:90px 1fr;gap:8px}
 .product-copy dt {line-height:1.85}
-#defaultDetail .product-copy dd {white-space:pre-wrap;line-height:1.75;font-weight:400;margin:0}
+.product-detail .product-copy dd {white-space:pre-wrap;line-height:1.75;font-weight:400;margin:0}
+.workshop #editor {scroll-margin-top:16px}
+.workshop #entries b {overflow-wrap:anywhere}
+.workshop .product-detail details+details {margin-top:0}
+.workshop .product-detail details[open] {padding-bottom:16px}
+.workshop .product-title .badge {flex:none}
+.workshop-actions {flex-wrap:wrap;gap:8px}
+.workshop-stats {margin-top:15px;gap:9px 20px;font-size:13px;color:var(--muted);font-weight:550}
+.workshop-stats span:nth-child(2) {color:var(--accent)}
+.workshop-stats span:nth-child(3) {color:var(--red)}
+#workshopRaw pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:40dvh;overflow:auto;background:var(--wash);padding:14px;border-radius:8px;line-height:1.65;margin-top:0}
+#addLegacy {font-size:12px;margin-top:8px}
 #vocabularyTabs {margin-bottom:16px}
 #vocabularyTabs [aria-pressed=true] .badge {background:var(--soft);color:var(--accent)}
 #vocabularyLegend {gap:7px;margin-bottom:16px}
@@ -405,7 +416,7 @@ article:first-child {border-top:1px solid var(--line)}
   #entryForm.resident-form .fields {grid-template-columns:1fr 84px;margin-bottom:12px}
   .resident-label {gap:6px}
   .resident-label small {font-size:12px}
-  .resident-form :is(input:not([type=checkbox]),textarea),.defaults input {font-size:16px}
+  .resident-form :is(input:not([type=checkbox]),textarea),.defaults input,.workshop input {font-size:16px}
   .resident-form textarea {height:230px}
   #entryForm.resident-form footer {padding:10px 0 12px;border-top:1px solid var(--line)}
   .resident-form button {min-height:43px}
@@ -436,6 +447,9 @@ article:first-child {border-top:1px solid var(--line)}
   #vocabularyForm button {min-height:44px}
 }
 @media(max-width:450px) {
+  .workshop .product-title {gap:7px}
+  .workshop .product-title h2 {flex-basis:100%}
+  .workshop-actions button {padding-inline:9px}
   #modules {justify-content:space-between;gap:5px;overflow-x:auto;scrollbar-width:none}
   #modules button {padding-inline:0;white-space:nowrap;flex:none;margin-bottom:0}
   #residentConflict {padding:16px}
@@ -458,7 +472,7 @@ article:first-child {border-top:1px solid var(--line)}
 }
 @media(max-width:365px) {
   :root {--gutter:13px}
-  #modules button {font-size:13px}
+  #modules button {font-size:12px}
   .resident-form h2 {font-size:15px}
   .resident-label {gap:4px}
   .resident-label .badge {padding-inline:5px}

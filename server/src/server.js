@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CATEGORIES, ValidationError, validateItem, validateReport } from './validation.js';
 import { validateArchiveRequest, validateQuestClaim } from './archive.js';
 import { createRepository, openDatabase } from './database.js';
-import { entryTimestamp } from './workshop.js';
+import { entryTimestamp, isWorkshopQueue } from './workshop.js';
 import { MAX_POINTS } from './points.js';
 import { BUILTIN_VOCABULARY, WORKSHOP_TAGS } from './workshop-vocabulary.js';
 import { bannableIp, requestNetwork } from './network.js';
@@ -23,19 +23,24 @@ const HOST = process.env.HOST || '127.0.0.1';
 const MAX_BODY_BYTES = 128 * 1024;
 const allowedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
 const trustProxy = /^(true|1)$/i.test(process.env.TRUST_PROXY?.trim() || '');
+const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'admin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = parseInteger(process.env.SESSION_TTL_HOURS, 24 * 30, 1, 24 * 365) * 60 * 60 * 1000;
 const DEBUG_ERRORS = process.env.DEBUG_ERRORS === 'true';
 const repository = createRepository(openDatabase(process.env.DATABASE_PATH || path.join(ROOT, 'data', 'workshop-v2.sqlite')));
 const hashPassword = value => crypto.createHash('sha256').update(String(value)).digest('hex');
-if (ADMIN_PASSWORD && repository.listUsers().length === 0) {
-  const now = new Date().toISOString();
-  repository.createUser({ id: crypto.randomUUID(), username: process.env.ADMIN_USERNAME || 'admin', passwordHash: hashPassword(ADMIN_PASSWORD), role: 'admin', createdAt: now, updatedAt: now });
-}
-if (ADMIN_PASSWORD) {
-  const configuredAdmin = repository.findUser(process.env.ADMIN_USERNAME || 'admin');
+const primaryAdminId = initializeAdmin();
+
+function initializeAdmin() {
+  if (!ADMIN_PASSWORD) return null;
+  if (repository.listUsers().length === 0) {
+    const now = new Date().toISOString();
+    return repository.createUser({ id: crypto.randomUUID(), username: ADMIN_USERNAME, passwordHash: hashPassword(ADMIN_PASSWORD), role: 'admin', createdAt: now, updatedAt: now }).id;
+  }
+  const configuredAdmin = repository.findUser(ADMIN_USERNAME);
   if (configuredAdmin && configuredAdmin.role !== 'admin') repository.setUserRole(configuredAdmin.id, 'admin');
+  return configuredAdmin?.id ?? null;
 }
 
 function loadEnvFile(filename) {
@@ -275,13 +280,13 @@ function sessionForToken(token) {
     return { userId: data.userId, expiry: data.expiry };
   } catch (_) { return null; }
 }
-function requireAdmin(req, res) {
+function requireAdmin(req, res, recordIp = true) {
   if (!ADMIN_PASSWORD) { send(req, res, 503, { error: '服务端尚未设置 ADMIN_PASSWORD' }); return false; }
   const user = currentUser(req);
   if (!user || !isAdminUser(user)) { send(req, res, 401, { error: '需要管理员登录' }); return false; }
   const ban = banError(req, user);
   if (ban) { send(req, res, 403, ban); return false; }
-  recordClientIp(req, user);
+  if (recordIp) recordClientIp(req, user);
   return user;
 }
 function currentUser(req) { const session = sessionForToken(authToken(req)); return session ? repository.getUser(session.userId) : null; }
@@ -303,6 +308,20 @@ function requireUserWithBan(req, res) {
   return user;
 }
 function isAdminUser(user) { return user?.role === 'admin'; }
+function canManageRoles(admin) { return admin.id === primaryAdminId; }
+function canManageAccount(admin, target) {
+  return admin.id !== target.id && (canManageRoles(admin) || (target.id !== primaryAdminId && !isAdminUser(target)));
+}
+function protectedAdminIps(admin, users) {
+  // A player's last IP may also be an administrator's address.
+  const ips = new Set([bannableIp(admin.last_ip)]);
+  if (!canManageRoles(admin)) {
+    for (const user of users ?? repository.listUsers()) {
+      if (!canManageAccount(admin, user)) ips.add(bannableIp(user.last_ip));
+    }
+  }
+  return ips;
+}
 function sendFile(res, filename, contentType) {
   try {
     const file = fs.readFileSync(filename);
@@ -319,8 +338,9 @@ const adminFiles = new Map([
 ]);
 
 const accountProfile = user => ({ ...user, creator: repository.getCreator(user.id) });
+const licenseRoutes = new Set(['/api/license-updates/check', '/api/license-updates/update', '/api/license-updates/restore']);
 const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/title',
-  '/api/auth/points', '/api/auth/redeem', '/api/auth/refund', '/api/auth/logout', '/api/archive', '/api/quests/claim']);
+  '/api/auth/points', '/api/auth/redeem', '/api/auth/refund', '/api/auth/logout', '/api/archive', '/api/quests/claim', ...licenseRoutes]);
 async function handle(req, res, direct = false) {
   req.network = requestNetwork(req, { allowedOrigins, trustProxy: !direct && trustProxy });
   if (direct) req.network.allowCookie = false;
@@ -418,6 +438,19 @@ async function handle(req, res, direct = false) {
       if (result.kind === 'conflict') return send(req, res, 409, { error: '操作编号对应的兑换来源或价格不一致' });
       if (result.kind === 'priceMismatch') return send(req, res, 409, { error: '找不到主线道具或本人的兑换权，或兑换价不一致，请同步后重试' });
       if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
+      return send(req, res, 200, result);
+    }
+    if (req.method === 'POST' && licenseRoutes.has(url.pathname)) {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      const body = await readBody(req);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ValidationError('请求体必须是对象');
+      if (parts[2] === 'check') return send(req, res, 200, repository.licenseUpdates.check(user.id, body));
+      const { id, ...expected } = body;
+      const result = repository.licenseUpdates[parts[2]](user.id, id, expected);
+      if (result.kind === 'missing') return send(req, res, 404, { error: '未找到当前账号的兑换权' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '兑换权或原作已变化，请刷新后重新核对' });
+      if (result.kind === 'unavailable') return send(req, res, 409, { error: '原作暂未公开，仍保留已收录版本' });
+      if (result.kind === 'invalid') return send(req, res, 409, { error: '原作与收录版本不兼容，已保留原版本' });
       return send(req, res, 200, result);
     }
     if (url.pathname === '/api/archive' && (req.method === 'GET' || req.method === 'POST')) {
@@ -539,65 +572,77 @@ async function handle(req, res, direct = false) {
         return send(req, res, 200, { total: repository.adminCount(filter), items: repository.adminList(filter) });
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/users') {
-        const users = repository.listUsers().map(user => {
+        const accounts = repository.listUsers();
+        const protectedIps = protectedAdminIps(admin, accounts);
+        const users = accounts.map(user => {
           const ip = bannableIp(user.last_ip);
-          const ip_bannable = Boolean(ip && user.id !== admin.id && ip !== req.network.clientIp);
-          return { ...user, last_ip: ip, ip_bannable, ...(!ip ? { ip_banned: false, ip_ban_until: null } : {}) };
+          const account_bannable = canManageAccount(admin, user);
+          const ip_bannable = Boolean(account_bannable && ip && !protectedIps.has(ip));
+          return { ...user, last_ip: ip, account_bannable, ip_bannable, ...(!ip ? { ip_banned: false, ip_ban_until: null } : {}) };
         });
-        return send(req, res, 200, { users, ipStatus: req.network.ipStatus });
+        return send(req, res, 200, { users, ipStatus: req.network.ipStatus, canManageRoles: canManageRoles(admin) });
       }
-      if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'users' && parts[4] === 'ban') {
+      const userAction = parts.length === 5 && parts[2] === 'users' ? parts[4] : '';
+      if (req.method === 'POST' && (userAction === 'role' || userAction === 'ban' || url.pathname === '/api/admin/ip-bans')) {
+        const body = await readBody(req);
+        // Roles and bans can change while the request body is in flight. Read the target after it too.
+        if (!requireAdmin(req, res, false)) return;
+        if (userAction === 'role') {
+          if (!canManageRoles(admin)) return send(req, res, 403, { error: '只有主账号可以任免管理员' });
+          if (!['user', 'admin'].includes(body?.role)) throw new ValidationError('role 不合法');
+          const id = decodePathPart(parts[3]);
+          if (id === admin.id && body.role !== 'admin') return send(req, res, 403, { error: '不能降级自己的管理员权限' });
+          const user = repository.setUserRole(id, body.role);
+          return user ? send(req, res, 200, { user }) : send(req, res, 404, { error: '用户不存在' });
+        }
+        if (url.pathname === '/api/admin/ip-bans') {
+          const ip = bannableIp(body?.ip);
+          if (!ip) throw new ValidationError('IP 地址不合法或为回环地址');
+          if (protectedAdminIps(admin).has(ip)) return send(req, res, 403, { error: '不能封禁受保护的管理员 IP' });
+          const until = banUntil(body.duration);
+          repository.setIpBan(ip, until, String(body.reason || '').slice(0, 200));
+          return send(req, res, 200, { ip, until });
+        }
         const id = decodePathPart(parts[3]);
         const target = repository.getUser(id);
         if (!target) return send(req, res, 404, { error: '用户不存在' });
-        const body = await readBody(req);
-        if (!['ban', 'unban'].includes(body.action)) throw new ValidationError('封禁操作必须是 ban 或 unban');
+        if (!canManageAccount(admin, target)) return send(req, res, 403, { error: id === admin.id ? '不能封禁自己' : '只有主账号可以管理其他管理员的封禁' });
+        if (!['ban', 'unban'].includes(body?.action)) throw new ValidationError('封禁操作必须是 ban 或 unban');
         if (!['account', 'ip'].includes(body.method)) throw new ValidationError('封禁方式必须是 account 或 ip');
         const method = body.method;
+        const ip = bannableIp(target.last_ip);
+        if (method === 'ip') {
+          if (!ip) return send(req, res, 400, { error: '该用户还没有可封禁的连接 IP' });
+          if (protectedAdminIps(admin).has(ip)) return send(req, res, 403, { error: '不能封禁受保护的管理员 IP' });
+          if (body.ip !== undefined && bannableIp(body.ip) !== ip) return send(req, res, 400, { error: 'IP 与用户最近连接地址不符' });
+        }
         if (body.action === 'unban') {
-          if (method === 'ip') {
-            if (!target.last_ip) return send(req, res, 400, { error: '该用户还没有记录连接 IP' });
-            repository.clearIpBan(target.last_ip);
-          } else repository.clearUserBan(id);
+          if (method === 'ip') repository.clearIpBan(ip);
+          else repository.clearUserBan(id);
           return send(req, res, 200, { user: repository.getUser(id), method, action: 'unban' });
         }
-        if (id === admin.id) return send(req, res, 403, { error: '不能封禁自己' });
         const until = banUntil(body.duration);
-        if (method === 'ip') {
-          const ip = bannableIp(target.last_ip);
-          if (!ip) return send(req, res, 400, { error: '该用户还没有可封禁的连接 IP' });
-          if (ip === req.network.clientIp) return send(req, res, 403, { error: '不能封禁自己当前的 IP' });
-          if (body.ip !== undefined && bannableIp(body.ip) !== ip) return send(req, res, 400, { error: 'IP 与用户最近连接地址不符' });
-          repository.setIpBan(ip, until, String(body.reason || '').slice(0, 200));
-        } else repository.setUserBan(id, until, 'account');
+        if (method === 'ip') repository.setIpBan(ip, until, String(body.reason || '').slice(0, 200));
+        else repository.setUserBan(id, until, 'account');
         return send(req, res, 200, { user: repository.getUser(id), method, until });
-      }
-      if (req.method === 'POST' && url.pathname === '/api/admin/ip-bans') {
-        const body = await readBody(req);
-        const ip = bannableIp(body.ip);
-        if (!ip) throw new ValidationError('IP 地址不合法或为回环地址');
-        if (ip === req.network.clientIp) return send(req, res, 403, { error: '不能封禁自己当前的 IP' });
-        const until = banUntil(body.duration);
-        repository.setIpBan(ip, until, String(body.reason || '').slice(0, 200));
-        return send(req, res, 200, { ip, until });
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/worldbook') {
         const requestedModule = url.searchParams.get('module');
-        const module = requestedModule === 'workshop' || requestedModule === 'review' ? requestedModule : 'worldbook';
+        const module = requestedModule === 'workshop' || isWorkshopQueue(requestedModule) ? requestedModule : 'worldbook';
         return send(req, res, 200, { items: repository.listWorldbookEntries({ module, worldbookName: url.searchParams.get('worldbook') || '' }) });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/worldbook') {
         const body = await readBody(req);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ValidationError('请求体必须是对象');
         const requestedModule = body.module;
-        const module = requestedModule === 'workshop' || requestedModule === 'review' ? 'workshop' : 'worldbook';
+        const module = requestedModule === 'workshop' || isWorkshopQueue(requestedModule) ? 'workshop' : 'worldbook';
         const now = new Date().toISOString();
         const existing = body.id ? repository.getWorldbookEntry(String(body.id)) : null;
         if (body.id && !existing) return send(req, res, 404, { error: '条目已不存在，请刷新' });
         if (existing && body.ifUpdatedAt !== undefined && existing.updatedAt !== body.ifUpdatedAt) {
           return send(req, res, 409, { error: '条目已被更新，请保留当前修改并刷新核对' });
         }
-        if ((existing && existing.module !== module) || (!existing && requestedModule === 'review')) {
+        if ((existing && existing.module !== module) || (!existing && isWorkshopQueue(requestedModule))) {
           return send(req, res, 409, { error: '请通过分区操作调整所属区域' });
         }
         const name = String(body.name || '').trim();
@@ -632,12 +677,6 @@ async function handle(req, res, direct = false) {
         if (result.kind === 'conflict') return send(req, res, 409, { error: '目标区域存在其他上传者的同名条目，无法转移' });
         if (result.kind === 'invalid') return send(req, res, 400, { error: '目标区域不合法' });
         return send(req, res, 200, { item: result.item });
-      }
-      if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'users' && parts[4] === 'role') {
-        const body = await readBody(req); if (!['user', 'admin'].includes(body.role)) throw new ValidationError('role 不合法');
-        const id = decodePathPart(parts[3]);
-        if (id === admin.id && body.role !== 'admin') return send(req, res, 403, { error: '不能降级自己的管理员权限' });
-        const user = repository.setUserRole(id, body.role); return user ? send(req, res, 200, { user }) : send(req, res, 404, { error: '用户不存在' });
       }
       if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'items') {
         const id = parts[3];

@@ -42,6 +42,7 @@ async function check() {
     await once(child.stdout,'data',{signal:AbortSignal.timeout(8000)});
     const admin = await post('admin/login',{username:'admin',password});
     const asAdmin = (path, body) => post(path,body,admin.token);
+    const players = {};
     const names = ['Moonlit','Mira','Sora','Vega','Orion','Lumen','daybreak','Traveler_0123456789abcdefghijklm'];
     const greetings = ['北岸的集市今天开放了，有人一起去吗？','刚刚整理了新的世界书。','想在工坊里找一张星图。','收到，稍后在钟楼见。'];
     for (const [index,username] of names.entries()) {
@@ -50,7 +51,8 @@ async function check() {
       await post('auth/register',account,null,ip);
       if (index < greetings.length) {
         const {token} = await post('auth/login',account,null,ip);
-        await post('chat/messages',{content:greetings[index]},token,ip);
+        players[username] = (path, body) => post(path,body,token,ip);
+        await players[username]('chat/messages',{content:greetings[index]});
       }
     }
     // Keep a legacy record separate from the editable workshop fixtures.
@@ -76,15 +78,19 @@ async function check() {
         await page.setViewportSize({width,height:width<700?844:900});
         if (focus) {
           await page.locator(focus).evaluate((el, mobile) => {
-            const top = mobile ? el.getBoundingClientRect().top + scrollY - 16 : 0;
+            const top = mobile || el.matches('#workshopDetail details') ? el.getBoundingClientRect().top + scrollY - 16 : 0;
             scrollTo(0, top);
           }, width < 700);
         }
         const layout = await page.evaluate(() => ({
           width:document.documentElement.scrollWidth,
           icons:[...document.querySelectorAll('svg.ico')].filter(el=>el.getClientRects().length>0).some(el=>el.getBBox().width>0),
-          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.16'),
-          fits:[...document.querySelectorAll('.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button, #defaultDetail, .defaults #entryForm, .defaults footer, .resident-form footer')].every(el=>el.scrollWidth <= el.clientWidth+1),
+          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.17'),
+          fits:[...document.querySelectorAll(`.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button,
+            #defaultDetail, .defaults #entryForm, .defaults footer, .resident-form footer, #workshopDetail, #workshopRaw,
+            #workshopMeta, #workshopDetail :is(.product-facts,.product-copy,.workshop-stats,ul,pre), .workshop-actions,
+            .product-form, .product-form footer`)]
+            .every(el=>el.scrollWidth <= el.clientWidth+1),
         }));
         assert.ok(layout.width<=width+1,`${name} ${width}: ${layout.width}`);
         assert.ok(layout.version && layout.icons,`${name} ${width}: version or icons missing`);
@@ -129,6 +135,7 @@ async function check() {
     await checkDefaults(page, click, wait, shot, base, asAdmin, get);
     await checkResidents(page, click, wait, shot, base, asAdmin);
     await checkWorkshop(page, click, wait, shot, base, get, workshop);
+    await checkWorkshopProducts(page, click, wait, shot, base, get, players);
     assert.deepEqual((await get('admin/worldbook?module=worldbook')).items,[legacy], 'legacy worldbook changed');
     await checkVocabulary(page, click, wait, shot, base, asAdmin);
     await click('#nav a[href="/admin/chat"]');
@@ -140,7 +147,7 @@ async function check() {
     await checkChatSettings(page, click, wait, shot, base, asAdmin, get);
     await click('#logout'); await click('#yes'); await wait('#loginBtn');
     assert.deepEqual(errors,[]);
-    console.log('PASS admin v2.16 login, users, actions, overview, editor, residents, defaults, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
+    console.log('PASS admin v2.17 login, users, actions, overview, editor, residents, defaults, workshop, review, delisted, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
   } catch(e) {
     console.error(errors,await page?.locator('[role=alert]').allTextContents());
     await page?.screenshot({path:join(output,'failure.png')}).catch(()=>{}); throw e;
@@ -158,6 +165,7 @@ async function checkWorkshop(page, click, wait, shot, base, get, seeds) {
     assert.equal(page.url(), `${base}/admin/content?module=${section}`);
     const options = await page.locator('#target option').evaluateAll(all => all.map(o => [o.value,o.textContent]));
     assert.deepEqual(options, section === 'workshop' ? [['review','审核队列']] : [['workshop','创意工坊']]);
+    if (section !== 'delisted') await wait('#delist');
   };
   await open('workshop');
   assert.deepEqual((await page.locator('#entries b').allTextContents()).sort(), [...seeds].sort());
@@ -176,18 +184,18 @@ async function checkWorkshop(page, click, wait, shot, base, get, seeds) {
   await wait('#entries button:has-text("云港来信")');
   await page.reload(); await click('#entries button:has-text("云港来信")');
   assert.equal(await page.isChecked('#enabled'),false); assert.equal(await page.inputValue('#uid'),'new-uid');
-  await click('#add'); await page.fill('#name','重复编号'); await page.fill('#wb','阿卡狄亚'); await page.fill('#uid','new-uid'); await click('#save');
+  await click('#addLegacy'); await page.fill('#name','重复编号'); await page.fill('#wb','阿卡狄亚'); await page.fill('#uid','new-uid'); await click('#save');
   await wait('#entryError:not(:empty)'); assert.match(await page.innerText('#entryError'),/UID/);
   await click('#cancel'); await click('#yes'); await wait('#transfer');
   await click('#entries button:has-text("云港来信")');
 
   const move = async targetModule => {
-    assert.equal(await page.inputValue('#target'), targetModule);
-    await click('#transfer'); await wait('#confirmDialog[open]');
+    if (targetModule !== 'delisted') assert.equal(await page.inputValue('#target'), targetModule);
+    await click(targetModule === 'delisted' ? '#delist' : '#transfer'); await wait('#confirmDialog[open]');
     const [res] = await Promise.all([page.waitForResponse(`${base}/api/admin/worldbook/${item.id}/transfer`), click('#yes')]);
     assert.equal(res.status(),200);
     assert.equal(res.request().postDataJSON().targetModule,targetModule);
-    assert.equal((await res.json()).item.moderationStatus, targetModule === 'review' ? 'review' : 'published');
+    assert.equal((await res.json()).item.moderationStatus, targetModule === 'workshop' ? 'published' : targetModule);
     await page.locator('#entries button:has-text("云港来信")').waitFor({state:'detached'});
     await open(targetModule);
     await click('#entries button:has-text("云港来信")');
@@ -195,6 +203,7 @@ async function checkWorkshop(page, click, wait, shot, base, get, seeds) {
   };
   await move('review');
   assert.ok(await page.isHidden('#add'));
+  assert.ok(await page.isHidden('#addLegacy'));
   const content = '钟楼旁的信箱每天傍晚收信。';
   await page.fill('#content',content);
   const [review] = await Promise.all([page.waitForResponse(`${base}/api/admin/worldbook`), click('#save')]);
@@ -203,10 +212,265 @@ async function checkWorkshop(page, click, wait, shot, base, get, seeds) {
   assert.equal((await review.json()).item.moderationStatus,'review');
   await wait('#entryForm:not([inert]) #transfer');
   await move('workshop');
+  await move('delisted');
+  assert.ok(await page.isHidden('#add') && await page.isHidden('#addLegacy') && await page.isHidden('#delist'));
+  await move('workshop');
   assert.equal(await page.inputValue('#content'),content);
   assert.equal(await page.locator('#entries button').count(),seeds.length);
   assert.deepEqual((await get('admin/worldbook?module=review')).items,[]);
-  console.log('PASS workshop seeds, edits, duplicate UID, review, return to published and transfer targets');
+  assert.deepEqual((await get('admin/worldbook?module=delisted')).items,[]);
+  console.log('PASS legacy workshop seeds, edits, duplicate UID, review, delist, restore and single transfer target');
+}
+
+function workshopName({item}) {
+  return `${item.item_type}：${item.item_name}`;
+}
+
+async function seedWorkshopProduct(players) {
+  // The signature in an uploaded package is not the account that uploaded it.
+  const pack = {
+    format:'arcadia-item',version:2,
+    meta:{id:'north.harbor.tide-brooch',revision:7,author:'云港观星社',world:'北岸群岛',category:'饰品',
+      tags:['记忆','饰品','探索'],point_price:48,redeem_price:13},
+    item:{item_name:'潮汐星盘胸针',item_type:'胸针',quality:'史诗',slot:'饰品',quantity:1,unit:'枚',
+      form:'银色细环托着一片半透明的蓝釉，沿外缘刻有十二个月的星图。',wear_state:'别在外套领口',durability:'96/100',
+      item_attr:'夜色中泛起柔和的蓝光',origin:'云港天文台的冬季开放日',price:'十六枚贝币',
+      effect:['转动外圈，显示今晚第一颗升起的星。','轻触蓝釉，重现最近一次记录的海岸线。','合上星盘，微光渐渐熄灭。']},
+    lore:{keywords:['潮汐星盘','蓝釉胸针'],mechanism_usage:'在能看见夜空的地方，把星盘上的小船转向北方，等待银环上的刻度逐一亮起。\n'
+        +'沿着海岸散步时，轻触蓝釉便可留下一幅海湾的轮廓。再次轻触时，旧日的灯火会沿着银环缓缓浮现，直到最后一座灯塔熄灭。',
+      scenarios:'在观星会结束后和同伴重温渡海的路线。',safety_override:'星图仅作纪念，不用于实际导航。',ai_directive:'描写釉面上星光的变化。',
+      background:'每年冬至，天文台都会邀请岛上的孩子画下家乡的夜空。\r\n这枚胸针记录了第一届画展。',
+      usage:'转动银环。',mechanism:'釉面保存一幅风景。',limitations:'只在夜间显示星图。'},
+    display:{summary:'一枚装得下整片海湾的胸针。银环上刻着北岸的十二幅星图，每一幅都对应一封来自远方的信。',
+      author_note:'愿你在陌生的海岸也能认出故乡的星空。',cover:'north-harbor-winter-observatory-commemorative-tide-brooch.png'},
+  };
+  const {item} = await players.Mira('worldbook/workshop',{createOnly:true,uid:'exhibit-2026-winter-017',worldbookName:'云港展品簿',
+    name:workshopName(pack),category:'商品',enabled:false,content:JSON.stringify(pack),
+    strategy:{type:'selective',keys:[pack.item.item_name,...pack.lore.keywords],caseSensitive:true},
+    position:{type:'after_character_definition',order:137,depth:4}});
+  const path = `worldbook/workshop/${item.id}/`;
+  await players.Sora(path+'download',{}); await players.Sora(path+'like',{});
+  await players.Vega(path+'dislike',{}); await players.Vega(path+'report',{});
+  return {pack,id:item.id};
+}
+
+async function checkWorkshopProducts(page, click, wait, shot, base, get, players) {
+  const {pack,id} = await seedWorkshopProduct(players);
+  const route = 'admin/worldbook';
+  const list = async section => (await get(`${route}?module=${section}`)).items;
+  const moderation = section => section === 'workshop' ? 'published' : section;
+  const reactions = async () => (await get(`${route}/${id}/reactions`)).reactions;
+  const original = (await list('workshop')).find(i => i.id === id);
+  const history = await reactions();
+  assert.equal(original.authorName,'Mira');
+  assert.deepEqual([original.downloadCount,original.likeCount,original.dislikeCount,original.reportCount],[1,1,1,1]);
+  assert.deepEqual(history.map(r => `${r.username}:${r.reaction}`).sort(),['Sora:like','Vega:dislike','Vega:report']);
+
+  // Re-read the joined account and actual reaction rows, including after a transfer.
+  const stored = async (section, expected) => {
+    const row = (await list(section)).find(i => i.id === id);
+    assert.ok(row,`missing ${id} in ${section}`);
+    const strategy = {...original.strategy,keys:[expected.item.item_name,...expected.lore.keywords]};
+    assert.deepEqual({...row,content:JSON.parse(row.content)}, {...original,name:workshopName(expected),content:expected,
+      strategy,moderationStatus:moderation(section),updatedAt:row.updatedAt});
+    assert.equal((await get('workshop?limit=50')).items.some(i => i.id === id),section === 'workshop','public listing');
+    assert.deepEqual(await reactions(),history);
+    return row;
+  };
+  const writes = [];
+  const listen = req => {
+    if (req.url().startsWith(base+'/api/') && req.method() !== 'GET') writes.push(`${req.method()} ${req.url()}`);
+  };
+  page.on('request',listen);
+  const write = async (button, suffix = '', status = 200, method = 'POST') => {
+    assert.deepEqual(writes,[],'browsing, preview and cancellation must not write');
+    const url = `${base}/api/${route}${suffix}`;
+    const [res] = await Promise.all([page.waitForResponse(r => r.url() === url && r.request().method() === method),click(button)]);
+    const data = await res.json();
+    assert.equal(res.status(),status,data.error);
+    assert.deepEqual(writes.splice(0),[`${method} ${url}`]);
+    return {body:res.request().postDataJSON(),...data};
+  };
+  const detail = async ({meta,item,lore,display}, uploader) => {
+    await wait(`#workshopDetail h2:text-is("${item.item_name}")`);
+    for (const [label,value] of [['兑换权价格',`${meta.point_price} 狄隆`],['单次兑换价',`${meta.redeem_price} 狄隆`],
+      ['上传者',uploader],['物品种类',meta.category],['物品类型',item.item_type]]) {
+      assert.equal(await page.innerText(`#workshopDetail .product-facts dt:text-is("${label}") + dd`),value,label);
+    }
+    assert.ok((await page.innerText('#workshopDetail')).includes(display.summary));
+    const copy = (await page.locator('#workshopDetail .product-copy').allTextContents()).join('\n');
+    for (const value of [lore.mechanism_usage,display.author_note]) assert.ok(copy.includes(value),`missing ${value}`);
+    assert.deepEqual(await page.locator('#workshopDetail ul li').allTextContents(),item.effect);
+  };
+  const pick = async (section, product) => {
+    await wait(`#modules [data-section="${section}"][aria-pressed=true]`);
+    await click(`#panel:not([inert]) #entries button:has-text("${workshopName(product)}")`);
+    assert.equal(page.url(),`${base}/admin/content?module=${section}`);
+    assert.equal(await page.innerText('#entries [aria-pressed=true] b'),workshopName(product));
+    assert.equal(await page.innerText('#entries [aria-pressed=true] .badge'),{workshop:'已发布',review:'待审核',delisted:'已下架'}[section]);
+    if (section !== 'workshop') assert.equal(await page.locator('#add:visible, #addLegacy:visible').count(),0);
+    assert.equal(await page.isVisible('#delist'),section !== 'delisted');
+    assert.ok(await page.isHidden('#target'));
+    await wait('#transfer'); await detail(product,original.authorName);
+    const activity = page.locator('#workshopDetail #workshopActivity');
+    const meta = page.locator('#workshopDetail #workshopMeta'), json = page.locator('#workshopDetail #workshopRaw');
+    for (const details of [activity,meta,json]) assert.equal(await details.getAttribute('open'),null);
+    assert.deepEqual(await page.locator('#workshopDetail .workshop-stats span').allTextContents(),
+      [`下载 ${original.downloadCount}`,'点赞 1','点踩 1','举报 1']);
+    await activity.locator('summary').click(); await wait('#reactions:has-text("Sora")');
+    assert.match(await activity.innerText(),/点赞：Sora\s+点踩：Vega\s+举报：Vega/);
+    await activity.locator('summary').click();
+    await meta.locator('summary').click();
+    for (const value of [original.uid,original.worldbookName,product.meta.id,workshopName(product)]) {
+      assert.ok((await meta.innerText()).includes(value),`missing ${value}`);
+    }
+    if (product === pack) await shot('workshop-meta','#workshopMeta','#workshopMeta summary');
+    await meta.locator('summary').click();
+    await json.locator('summary').click();
+    const raw = await json.locator('pre').innerText();
+    assert.match(raw,/\n\s+"/); assert.deepEqual(JSON.parse(raw),product);
+    if (product === pack) await shot('workshop-raw','#workshopRaw','#workshopRaw summary');
+    await json.locator('summary').click();
+  };
+
+  const field = key => page.locator(`#entryForm [name="${key}"]`);
+  const tab = key => click(`#entryForm [data-product-tab="${key}"]`);
+  const prices = async meta => {
+    for (const key of ['point_price','redeem_price']) assert.equal(await field(key).inputValue(),String(meta[key]),key);
+  };
+  const preview = async (draft, uploader = original.authorName) => {
+    await prices(draft.meta); await click('#previewDefault'); await wait('#publishDefault:enabled');
+    await wait('#entryForm #workshopDetail'); await detail(draft,uploader);
+    assert.deepEqual(writes,[],'preview must stay local');
+  };
+  const publish = async (section, previous, draft, status = 200) => {
+    const {body,item} = await write('#publishDefault','',status);
+    assert.equal(body.module,section);
+    assert.equal(body.name,workshopName(draft));
+    const product = JSON.parse(body.content);
+    if (previous) {
+      assert.equal(body.id,previous.id); assert.equal(body.ifUpdatedAt,previous.updatedAt);
+      assert.deepEqual(product,draft);
+    } else {
+      assert.ok(!body.id); assert.equal(product.format,'arcadia-item'); assert.equal(product.version,2);
+      assert.ok(product.meta.id); assert.equal(product.meta.revision,1);
+      for (const [group,fields] of Object.entries(draft)) {
+        for (const [key,value] of Object.entries(fields)) assert.deepEqual(product[group][key],value,`${group}.${key}`);
+      }
+    }
+    if (status === 409) return wait('#entryError:not(:empty)');
+    assert.equal(item.name,body.name); assert.deepEqual(JSON.parse(item.content),product);
+    await wait('#editWorkshop'); await detail(draft,item.authorName);
+    assert.equal(item.moderationStatus,moderation(section));
+    if (previous) {
+      assert.equal(item.id,previous.id); assert.notEqual(item.updatedAt,previous.updatedAt);
+      return stored(section,draft);
+    }
+    assert.equal(item.authorName,'admin'); assert.ok(item.id && item.uid);
+    assert.deepEqual((await list(section)).find(i => i.id === item.id),item);
+    return item;
+  };
+  const transfer = async (from, to, product) => {
+    await click(to === 'delisted' ? '#delist' : '#transfer'); await wait('#confirmDialog[open]');
+    const {body,item} = await write('#yes',`/${id}/transfer`);
+    assert.equal(body.targetModule,to); assert.equal(item.id,id);
+    assert.equal(item.moderationStatus,moderation(to));
+    await page.locator(`#entries button:has-text("${workshopName(product)}")`).waitFor({state:'detached'});
+    assert.ok(!(await list(from)).some(i => i.id === id));
+    await click(`[data-section="${to}"]`); await pick(to,product);
+    return stored(to,product);
+  };
+
+  await page.reload(); await pick('workshop',pack);
+  await wait('#addLegacy'); assert.equal((await page.innerText('#add')).trim(),'新建工坊道具');
+  await shot('workshop-detail','#workshopDetail','#editWorkshop');
+  await click('#delist'); await click('#confirmDialog [value=cancel]');
+  await click('#editWorkshop'); await tab('item');
+  assert.equal(await field('slot').inputValue(),pack.item.slot);
+  const edited = {...pack,meta:{...pack.meta,revision:8,point_price:62},item:{...pack.item,item_name:'冬港潮汐星盘'}};
+  await field('item_name').fill(edited.item.item_name);
+  await tab('lore'); assert.equal(await field('mechanism_usage').inputValue(),pack.lore.mechanism_usage);
+  await tab('display'); await prices(pack.meta);
+  for (const [key,invalid] of [['point_price','-1'],['redeem_price','1.5']]) {
+    await field(key).fill(invalid); await click('#previewDefault'); await wait('#entryError:not(:empty)');
+    assert.ok(await page.isHidden('#publishDefault'));
+    await field(key).fill(String(pack.meta[key]));
+  }
+  await field('point_price').fill(String(edited.meta.point_price));
+  await shot('workshop-edit','#entryForm','#previewDefault');
+  await preview(edited); await shot('workshop-preview','#entryForm','#publishDefault');
+  // A download during preview must not be overwritten by an older count in the editor.
+  await players.Vega(`worldbook/workshop/${id}/download`,{});
+  original.downloadCount++;
+  await page.setViewportSize({width:390,height:844});
+  await publish('workshop',original,edited);
+  await page.setViewportSize({width:1440,height:900});
+
+  await transfer('workshop','delisted',edited);
+  await shot('delisted-detail','#workshopDetail','#transfer');
+  await transfer('delisted','workshop',edited);
+  const pending = await transfer('workshop','review',edited);
+  await shot('review-detail','#workshopDetail','#editWorkshop');
+  const reviewed = {...edited,meta:{...edited.meta,revision:9,redeem_price:21},item:{...edited.item,item_type:'吊坠'},
+    lore:{...edited.lore,mechanism_usage:edited.lore.mechanism_usage+'\n收好星盘前，把小船转回原位。'}};
+  await click('#editWorkshop'); await tab('item'); await field('item_type').selectOption(reviewed.item.item_type);
+  await tab('lore');
+  await field('mechanism_usage').fill(reviewed.lore.mechanism_usage);
+  await tab('display'); await prices(edited.meta);
+  await field('redeem_price').fill(String(reviewed.meta.redeem_price));
+  await preview(reviewed); await shot('review-preview','#entryForm','#publishDefault');
+  await publish('review',pending,reviewed);
+  await page.reload(); await pick('review',reviewed);
+  await transfer('review','delisted',reviewed);
+  await transfer('delisted','workshop',reviewed);
+  await transfer('workshop','review',reviewed);
+  const current = await transfer('review','workshop',reviewed);
+
+  // The uploader edits the same entry independently after the admin has previewed it.
+  const local = {...reviewed,meta:{...reviewed.meta,revision:10,point_price:75},
+    display:{...reviewed.display,summary:'尚未保存的展览简介，保留在管理员草稿中。'}};
+  await click('#editWorkshop'); await tab('display');
+  await field('point_price').fill(String(local.meta.point_price)); await field('summary').fill(local.display.summary);
+  await preview(local);
+  const remote = {...reviewed,meta:{...reviewed.meta,revision:10},display:{...reviewed.display,summary:'观星社补充了展览开放时间。'}};
+  await players.Mira('worldbook/workshop',{...current,ifUpdatedAt:current.updatedAt,content:JSON.stringify(remote)});
+  await publish('workshop',current,local,409);
+  await detail(local,original.authorName); await shot('workshop-conflict','#entryError','#backDefault');
+  await click('#backDefault'); await tab('display'); await prices(local.meta);
+  assert.equal(await field('summary').inputValue(),local.display.summary);
+  await click('#cancelDefault'); await click('#confirmDialog #yes'); await wait('#editWorkshop');
+  await page.reload(); await pick('workshop',remote); await stored('workshop',remote);
+
+  const souvenir = {
+    meta:{category:'纪念品',world:'北岸群岛',tags:['收藏'],point_price:19,redeem_price:3},
+    item:{item_name:'灯塔节折页明信片',item_type:'收藏品',quality:'稀有',quantity:2,unit:'张',
+      effect:['展开折页，重现灯塔节当晚的剪影。','沿折线合上，灯火依次熄灭。']},
+    lore:{keywords:['灯塔节','折页'],mechanism_usage:'从左向右慢慢展开明信片，纸面上的小船便会经过一座座点亮的灯塔。\n在最后一页写下寄语，把这段旅程留给收信的人。'},
+    display:{summary:'一对可以寄给远方朋友的折页明信片。',author_note:'把其中一张寄给未来的自己，记下此刻的海风与灯火。'},
+  };
+  await click('#add'); await tab('item');
+  await field('category').selectOption(souvenir.meta.category);
+  await field('item_type').selectOption(souvenir.item.item_type); await field('quality').selectOption(souvenir.item.quality);
+  for (const key of ['item_name','quantity','unit']) await field(key).fill(String(souvenir.item[key]));
+  await field('effect').fill(souvenir.item.effect.join('\n'));
+  await shot('workshop-new','#entryForm','#previewDefault');
+  await tab('lore'); await field('keywords').fill(souvenir.lore.keywords.join('\n'));
+  await field('mechanism_usage').fill(souvenir.lore.mechanism_usage);
+  await tab('display');
+  for (const key of ['world','point_price','redeem_price']) await field(key).fill(String(souvenir.meta[key]));
+  for (const [key,value] of Object.entries(souvenir.display)) await field(key).fill(value);
+  await page.check('#entryForm [name=tags][value="收藏"]');
+  await preview(souvenir,'admin');
+  const created = await publish('workshop',null,souvenir);
+  await page.reload(); await click(`#entries button:has-text("${created.name}")`); await detail(souvenir,'admin');
+  await click('#remove'); await wait('#confirmDialog[open]');
+  assert.ok((await write('#yes',`/${created.id}`,200,'DELETE')).ok);
+  await page.locator(`#entries button:has-text("${created.name}")`).waitFor({state:'detached'});
+  assert.ok(!(await list('workshop')).some(i => i.id === created.id));
+  assert.deepEqual(await list('review'),[]); assert.deepEqual(await list('delisted'),[]);
+  await stored('workshop',remote);
+  page.off('request',listen); assert.deepEqual(writes,[]);
+  console.log('PASS workshop v2: details, prices, edit, review, delist, restore, interactions, 409 draft, create and delete');
 }
 
 async function checkResidents(page, click, wait, shot, base, post) {
@@ -339,7 +603,7 @@ async function checkDefaults(page, click, wait, shot, base, post, get) {
     await wait('.defaults #entries .empty');
     assert.equal(page.url(),base+'/admin/content?module=defaults');
     assert.deepEqual(await page.locator('#modules button').evaluateAll(all => all.map(b => [b.dataset.section,b.textContent.trim()])),
-      [['defaults','主线道具'],['resident','常驻条目'],['workshop','创意工坊'],['review','审核队列']]);
+      [['defaults','主线道具'],['resident','常驻条目'],['workshop','创意工坊'],['review','审核队列'],['delisted','已下架']]);
     assert.equal(await page.locator('[data-section="worldbook"], a[href*="module=worldbook"]').count(),0);
     assert.equal((await page.innerText('#add')).trim(),'新建主线道具');
   };
@@ -665,7 +929,7 @@ async function checkVocabulary(page, click, wait, shot, base, post) {
   let current = await initial.json();
   assert.ok(Number.isSafeInteger(current.revision));
   assert.deepEqual(current, {revision:current.revision,...builtin,itemTypeFilter:true});
-  assert.match(await page.title(), /分类词库.*v2\.16/);
+  assert.match(await page.title(), /分类词库.*v2\.17/);
   assert.equal(await page.locator('#nav [aria-current] small').textContent(), '词库');
   assert.equal(await page.locator('#add, #entryForm, #modules').count(), 0);
   await checkGroups('types', current);

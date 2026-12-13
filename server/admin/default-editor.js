@@ -12,7 +12,7 @@ const label = {
   form:'形态', wear_state:'穿戴状态', durability:'耐久', item_attr:'属性', effect:'效果', origin:'来历', price:'原世界价格',
   keywords:'触发词', mechanism_usage:'使用方法', scenarios:'使用场景', safety_override:'安全覆盖', ai_directive:'AI 指令',
   background:'背景', usage:'用法', mechanism:'机制', limitations:'限制',
-  redeem_price:'单次兑换价（狄隆）', world:'来源世界', summary:'商品简介', author_note:'作者留言', cover:'封面地址', tags:'商品标签',
+  point_price:'兑换权价格（狄隆）', redeem_price:'单次兑换价（狄隆）', world:'来源世界', summary:'商品简介', author_note:'作者留言', cover:'封面地址', tags:'商品标签',
 };
 const itemLimits = {item_name:20,unit:8,form:320,wear_state:120,durability:20,item_attr:180,origin:320,price:60};
 const loreLimits = {mechanism_usage:1850,scenarios:800,safety_override:800,ai_directive:1000,background:800,usage:500,mechanism:500,limitations:500};
@@ -25,12 +25,12 @@ const hasSlot = category => ['装备','饰品'].includes(category);
 const lines = values => values.map(v => v.trim()).filter(Boolean);
 const unique = values => [...new Set(values)];
 
-function newId() {
+function newId(workshop) {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return 'base.' + [...bytes].map(n => n.toString(16).padStart(2,'0')).join('');
+  return (workshop ? '' : 'base.') + [...bytes].map(n => n.toString(16).padStart(2,'0')).join('');
 }
 
-function fields({types, tagGroups}, pack) {
+function fields({types, tagGroups}, pack, workshop) {
   const slot = pack?.item.slot;
   const oldSlot = slot && slot !== noSlot && !Object.values(slots).flat().includes(slot);
   const slotOptions = option('',noSlot) + (oldSlot ? option(slot,`${slot}（原部位）`) : '') + Object.entries(slots).map(([group, values]) =>
@@ -39,14 +39,15 @@ function fields({types, tagGroups}, pack) {
   const input = (key, placeholder = '', wide = false, attrs = '') => `<label${wide ? ' class="wide"' : ''}>${label[key]}<input name="${key}" placeholder="${placeholder}" ${attrs}></label>`;
   const area = (key, placeholder, rows = 3) => `<label class="wide">${label[key]}<textarea name="${key}" rows="${rows}" placeholder="${placeholder}"></textarea></label>`;
   const legacy = ['background','usage','mechanism','limitations'].filter(k => pack?.lore[k] !== undefined);
+  const price = key => input(key,'免费填 0',false,'type="number" min="0" max="999999999" step="1" required');
   return `<div class="fields" data-product-fields="item">
     ${input('item_name','最多 20 个字',true,'required')}
     ${select('category',options(Object.keys(types)))}${select('item_type','')}
     ${select('quality',options(qualities))}${select('slot',slotOptions)}
     ${input('quantity','1 至 9999',false,'type="number" min="1" max="9999" step="1" required')}${input('unit','件、枚、份',false,'required')}
-    ${input('form','外观、材质与造型',true)}${input('wear_state','选填')}${input('durability','例如 100/100')}
+    ${area('form','外观、材质与造型（单段）',2)}${input('wear_state','选填')}${input('durability','例如 100/100')}
     ${input('item_attr','属性与数值')}${input('price','例如 500 星币')}
-    ${area('effect','每行一条，最多 12 条。请用换行代替分号。')}${input('origin','制造者、出处或获取经过',true)}
+    ${area('effect','每行一条，最多 12 条。请用换行代替分号。')}${area('origin','制造者、出处或获取经过（单段）',2)}
   </div>
   <div class="fields" data-product-fields="lore" hidden>
     ${area('keywords','物品名会自动加入触发词，其他关键词每行一条。',2)}
@@ -55,8 +56,8 @@ function fields({types, tagGroups}, pack) {
     ${legacy.length ? `<details class="wide"><summary>旧版设定 · 随道具保留</summary>${legacy.map(k => area(k,'',2)).join('')}</details>` : ''}
   </div>
   <div class="fields" data-product-fields="display" hidden>
-    ${input('redeem_price','免费填 0',false,'type="number" min="0" max="999999999" step="1" required')}${input('world','选填')}
-    ${input('summary','在详情中展示的简短介绍',true)}${input('author_note','选填',true)}${input('cover','仅保存地址，不加载外部图片',true)}
+    ${workshop ? price('point_price') : ''}${price('redeem_price')}${input('world','选填',workshop)}
+    ${area('summary','在详情中展示的简短介绍（单段）',2)}${area('author_note','选填（单段）',2)}${input('cover','仅保存地址，不加载外部图片',true)}
     <fieldset class="wide tag-picker"><legend>商品标签 <small id="tagTotal"></small></legend>
       ${Object.entries(tagGroups).map(([group,values]) => `<div><strong>${esc(group)}</strong><div class="row">${values.map(v =>
         `<label class="row"><input type="checkbox" name="tags" value="${esc(v)}">${esc(v)}</label>`).join('')}</div></div>`).join('')}
@@ -74,7 +75,7 @@ function plain(key, value, limit, multiline = false) {
   return value;
 }
 
-function compile(form, original, id, username, vocabulary) {
+function compile(form, original, id, username, vocabulary, workshop) {
   const data = new FormData(form);
   const read = key => String(data.get(key) ?? '').trim();
   const texts = (source, limits, multiline = false) => {
@@ -118,8 +119,9 @@ function compile(form, original, id, username, vocabulary) {
     lore.keywords = unique(list('keywords',40)).filter(s => s !== item.item_name);
   }
   if (lore.keywords.some(s => s.startsWith('/'))) invalid('keywords','不能以 / 开头。');
-  const meta = {...original?.meta, id, revision:(original?.meta.revision ?? 0) + 1, author:username,
-    category, point_price:0, redeem_price:amount('redeem_price',0,999999999)};
+  const meta = {...original?.meta, id, revision:(original?.meta.revision ?? 0) + 1,
+    category, point_price:workshop ? amount('point_price',0,999999999) : 0, redeem_price:amount('redeem_price',0,999999999)};
+  if (!workshop || !original) meta.author = username;
   if (read('world') || Object.hasOwn(meta,'world')) meta.world = plain('world', read('world'), 80);
   const checked = new Set(data.getAll('tags'));
   if (checked.size > 20) invalid('tags','最多选择 20 个。');
@@ -165,31 +167,32 @@ function compare(original, draft, server) {
   });
 }
 
-export function editDefault(context, values = context.pack) {
-  const {pack, vocabulary, username, detail, write, onChange, onCancel, onPublished} = context;
-  const id = pack?.meta.id ?? newId();
+export function editProduct(context, values = context.pack) {
+  const {pack, vocabulary, username, detail, write, onChange, onCancel, onPublished, saveWorkshop} = context;
+  const workshop = !!saveWorkshop;
+  const id = pack?.meta.id ?? newId(workshop);
   const revision = pack?.meta.revision ?? 0;
   const target = $('editor');
   target.innerHTML = `<form id="entryForm" class="product-form" novalidate autocomplete="off">
-    <div class="row"><h2>${pack ? '编辑主线道具' : '新建主线道具'}</h2>${badge(pack ? `修订 ${revision} → ${revision+1}` : '首版','teal')}
+    <div class="row"><h2>${pack ? '编辑' : '新建'}${workshop ? '工坊道具' : '主线道具'}</h2>${badge(pack ? `修订 ${revision} → ${revision+1}` : '首版','teal')}
       <div class="spacer"></div><small id="changed"></small></div>
     <div id="productInput">
       <div class="product-switch" aria-label="编辑分区">${Object.entries(tabs).map(([key,text]) =>
         `<button type="button" data-product-tab="${key}">${text}</button>`).join('')}</div>
-      ${fields(vocabulary,values)}
+      ${fields(vocabulary,values,workshop)}
     </div>
     <div id="productPreview" hidden></div>
     <footer><div id="entryError" role="alert"></div>
       <button type="button" id="cancelDefault">取消</button><button type="button" id="backDefault" hidden>返回修改</button>
-      <div class="spacer"></div><button class="primary" type="submit" id="previewDefault">${icon('Eye')}发布预览</button>
-      <button type="button" class="primary" id="publishDefault" hidden>${icon('Send')}确认发布</button>
+      <div class="spacer"></div><button class="primary" type="submit" id="previewDefault">${icon('Eye')}${workshop ? '预览修改' : '发布预览'}</button>
+      <button type="button" class="primary" id="publishDefault" hidden>${icon(workshop ? 'Save' : 'Send')}${workshop ? '确认保存' : '确认发布'}</button>
       <button type="button" id="compareDefault" class="primary" hidden>核对新版</button>
     </footer></form>`;
   const form = $('entryForm'), error = $('entryError');
   const field = key => form.elements.namedItem(key);
   const category = field('category'), type = field('item_type');
   const checkboxes = [...form.querySelectorAll('input[name=tags]')];
-  const defaults = {category:'道具',quality:'普通',unit:'件',quantity:1,redeem_price:0};
+  const defaults = {category:'道具',quality:'普通',unit:'件',quantity:1,point_price:0,redeem_price:0};
   const initial = {...defaults,...values?.meta,...values?.item,...values?.lore,...values?.display};
   if (initial.slot === noSlot) initial.slot = '';
   if (values) initial.keywords = initial.keywords.filter(s => s !== initial.item_name);
@@ -215,7 +218,7 @@ export function editDefault(context, values = context.pack) {
   let preview = null, conflict = false;
   const markChanged = () => {
     onChange();
-    $('changed').textContent = '未发布';
+    $('changed').textContent = workshop ? '未保存' : '未发布';
     error.textContent = '';
   };
   if (values !== pack) markChanged();
@@ -239,7 +242,7 @@ export function editDefault(context, values = context.pack) {
     event.preventDefault();
     if (preview || form.inert) return;
     try {
-      displayPreview(compile(form,pack,id,username,vocabulary));
+      displayPreview(compile(form,pack,id,username,vocabulary,workshop));
     } catch (e) {
       error.textContent = e.message;
       const input = form.querySelector(`[name="${e.field}"]`);
@@ -252,6 +255,7 @@ export function editDefault(context, values = context.pack) {
   };
   $('publishDefault').onclick = () => write($('publishDefault'), async () => {
     if (!preview || conflict) return;
+    if (workshop) return saveWorkshop(preview);
     let result;
     try { result = await api('default-items', { item:preview, expectedRevision:revision }); }
     catch (e) {
@@ -270,7 +274,7 @@ export function editDefault(context, values = context.pack) {
     const fresh = data.items.find(p => p.meta.id === id);
     if (!fresh) throw Error('未找到服务器上的道具，草稿已保留。');
     const merged = await compare(pack,preview,fresh);
-    if (merged) editDefault({...context,pack:fresh,vocabulary:latestVocabulary},merged);
+    if (merged) editProduct({...context,pack:fresh,vocabulary:latestVocabulary},merged);
     else error.textContent = '草稿已保留，请核对新版。';
   });
   if (matchMedia('(max-width:740px)').matches || form.getBoundingClientRect().top < 0) form.scrollIntoView({block:'start'});

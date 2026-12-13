@@ -1,17 +1,17 @@
-# ArcadiaItemWorkshop v2 Server 2.16.0
+# ArcadiaItemWorkshop v2 Server 2.17.0
 
 阿卡狄亚物品创意工坊的 SQLite API 底座，面向 Debian 12 + 宝塔 Nginx 部署。
 
 ## 当前功能
 
 - 旧版 `/api/items`：校验 `arcadia-item` v1 的八个分类和十个内容标签，支持上传、查询、分页与按来源去重举报，5 次有效举报后隐藏；
-- 普通工坊支持按商品分类、物品类型、标签和品质组合筛选，支持作者编辑、赞踩举报、收录快照、积分及创作者称号。
+- 普通工坊支持按商品分类、物品类型、标签和品质组合筛选，支持作者编辑、赞踩举报、收录快照、积分及创作者称号；作品可由作者免费同步已收录的新版，管理员可下架或恢复作品。
 - 常驻条目由管理员维护，登录玩家可一次读取完整目录。首次初始化提供与原终端一致的简介和栏位说明。
 - 2.15 分类词库：固定 11 个商品大类与 4 个标签组，管理员只能在组内追加。公开读取全量词库，商品包格式仍为 `arcadia-item` v2；
 - 终端 2.13 支持私人道具归档、兑换权找回、狄隆流水和任务奖励去重。世界书正文与关键词由终端生成。
 - 主线道具由管理员发布到独立的 v2 商品目录，登录玩家可分批拉取，用于更新酒馆本地的系统默认世界书。
 - `/admin` v2 管理网站，支持桌面侧栏与手机底部导航，所有静态资源均由本服务提供；
-- 用户注册和登录；管理员可通过接口管理用户角色；
+- 用户注册和登录；具备主账号与普通管理员权限层级。只有由 `ADMIN_USERNAME` 指定并在启动时绑定的主账号可任免管理员；普通管理员可管理普通账号和内容，但不能任免或封禁其他管理员。
 - 旧「世界书本体」的接口和数据仍保留，网页已撤下该入口和转移目标。主线道具由终端生成世界书正文和触发策略。
 - SQLite WAL 模式，适合单机轻量服务。
 
@@ -72,7 +72,7 @@ pm2 stop arcadia-item-workshop-v2
 5. 在服务器本机验证健康接口。为 v2 设置独立的 HTTPS 域名，反向代理到 `http://127.0.0.1:9191`，不需要对公网开放 9191。客户端填写 HTTPS 地址。
 6. 更新前先按下方说明备份现有 v2 数据库，再在 v2 仓库运行 `git pull --ff-only origin main`，按需更新依赖，仅重启 v2 进程并检查健康接口。
 
-管理网站仅通过受信任的 HTTPS 入口访问。`/admin` 显示 7/30 天注册与留言趋势、最近注册和待审核统计。`/admin/users` 支持搜索、封禁和权限管理。`/admin/content` 默认打开主线道具，可切换到常驻条目、创意工坊和审核队列。旧的 `?module=worldbook` 书签也打开主线道具。`/admin/chat` 管理留言与禁言。管理网站使用同源 HttpOnly Cookie，不依赖酒馆前端。
+管理网站仅通过受信任的 HTTPS 入口访问。`/admin` 显示 7/30 天注册与留言趋势、最近注册和待审核统计。`/admin/users` 支持搜索和封禁，主账号拥有管理员任免权；普通管理员不能封禁其他管理员及其 IP。`/admin/content` 默认打开主线道具，可切换到常驻条目、创意工坊、审核队列和已下架分区。创意工坊、审核队列使用结构化商品详情和分栏编辑器，原始 JSON 默认折叠。旧的 `?module=worldbook` 书签也打开主线道具。`/admin/chat` 管理留言与禁言。管理网站使用同源 HttpOnly Cookie，不依赖酒馆前端。
 
 总览中的内容条目数等于主线、常驻、已发布工坊三项之和，待审核单独显示。`/api/admin/overview` 保留 `entries.total` 和 `entries.worldbook` 的旧语义，并提供 `entries.defaults`、`entries.resident` 和 `entries.workshop`。
 
@@ -228,10 +228,19 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **旧私人快照**：备份旧类型或旧标签时可在请求顶层附加 `legacySnapshot:true`，保留历史分类、类型和标签，不放宽商品结构、文案及其他字段校验。仅适用于写入本人的 `private` 归档，不能用于删除、上架或发布主线道具。公开发布前仍须改为当前词库选项。
 - **未发布草稿**用 `kind:"draft"`，`data` 结构为 `{values, section}`，`section` 为 `basic`、`lore` 或 `offer`。`values` 是扁平对象，值均为字符串，允许空值和未完成文案。支持上表中去掉 `lore.` 和 `display.` 前缀的全部字段，以及 `item_name`、`item_type`、`quantity`、`unit`、`quality`、`slot`、`form`、`wear_state`、`durability`、`item_attr`、`effect`、`origin`、`price`、`category`、`world`、`tags`、`point_price`、`redeem_price`、`instruction`。草稿的 `keywords` 是最多 1200 字的编辑器原文，编译后才变为数组。`effect`、`tags`、`keywords`、`instruction` 可以换行。展示字段仍为单行。拒绝未知字段，不保存账号、owner、引用或密钥字段。单条序列化数据最多 64 KiB。
 - **收藏**：`kind:"favorite"` 使用 `id` 作为已发布 offer ID，`data` 形状为 `{name,author}`。服务端从真实已发布作品取得并存储名称、作者，不信任客户端值。收藏 GET 条目另含 `offer`：返回最新可见作品（与当前工坊列表单条结构相同），作品已下架、删除或待审时为 `null`。
-- **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。
+- **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。兑换权的版本核对与更新走下述独立接口，不修改此档案接口。
 - **积分流水**：`kind:"ledger"` 只读，单条为 `{id,kind,amount,balance,label,createdAt}`，按最新优先。`kind` 为 `set`、`collect`、`redeem`、`refund`、`quest`；`amount` 是带符号的实际变动，免费收录记录为 0。设置积分、付费/免费收录、兑换、退款和任务领奖都与对应余额操作在同一 SQLite 事务写入；可选兑换标签通过 `/api/auth/redeem` 的 `label` 传入，退款沿用原兑换标签。
 - **修订与删除**。向 `POST /api/archive` 新建时传 `expectedRevision:0`，更新时传当前归档修订号。成功后修订号加一。删除时传 `{kind,id,expectedRevision,remove:true}`。更新和删除可额外传 `ifUpdatedAt`，值为上次读取的 `updatedAt` 原文。建议两者一起提交，以识别另一台设备删除后用同一 ID 重建且修订号相同的记录。任一条件不匹配时返回 409，请刷新后核对。删除后用 `expectedRevision:0` 重建，不带 `ifUpdatedAt`。归档 ID 允许 1–96 位 ASCII 字母、数字、点、下划线或短横线。`license` 和 `ledger` 只读。
 - **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 必须为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。返回 `{points,alreadyClaimed}`；同账号同 `questId` 幂等。若余额上限 999999999 会被奖励突破，返回 409 且不写领取记录、不改变余额，之后可安全重试。
+
+### 已收录兑换权版本核对与更新
+
+玩家只更新账号已经收录、且当前存在于本机「阿卡狄亚网络·兑换权」世界书中的条目。此功能更新的是兑换权内容快照，不会向背包添加物品，不会重复收录、扣除狄隆或增加下载量。前端可逐件更新，也可批量核对整本兑换权世界书；批量操作不受当前搜索、分类、标签、品质筛选和列表分页影响。下架作品仍可从账号取回本人原先保存的版本，但不会取得不可见的作者新稿。
+
+- `POST /api/license-updates/check` 接受 `{ids:["offer-id", ...]}`，一次 1 至 50 个唯一工坊条目 ID。结果按请求顺序返回；状态为 `current`（与作者当前公开版一致）、`update`（作者有新版）、`unavailable`（作品已下架或删除）、`unowned`（账号未收录）或 `invalid`（商品包不符合更新要求）。响应的快照指纹用于之后确认时防止作者或玩家设备并发修改。
+- `POST /api/license-updates/update` 接受 `{id,expectedSnapshot,expectedLatest}`。服务端在 SQLite 写事务内重新核验账号的收录快照、作者当前公开版本和商品修订，再原位更新玩家账号快照。确认过期返回 409；失去收录返回 404；不可用或商品无效不写入。相同确认的安全重试不会重复写账。
+- `POST /api/license-updates/restore` 接受 `{id,expectedSnapshot}`，在玩家本人快照仍匹配时返回该账号已保存的内容，可用于下架后找回或本机世界书写入失败后的恢复。此接口不改写账号快照。
+- 更新路由需要有效登录且遵循封禁检查。请求字段不允许携带其他用户、价格或扣款数据。`kind:"license"` 的 GET 归档保持只读，`expectedSnapshot` 与 `expectedLatest` 必须是完整的小写 SHA-256 指纹。
 
 ### 常驻条目
 
