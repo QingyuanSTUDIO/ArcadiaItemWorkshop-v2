@@ -45,7 +45,7 @@ export async function api(path, data, method = data === undefined ? 'GET' : 'POS
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     showLogin('登录已过期，请重新登录');
   }
-  if (!res.ok || !result) throw Error(result?.error || `请求失败 (${res.status})`);
+  if (!res.ok || !result) throw Object.assign(Error(result?.error || `请求失败 (${res.status})`), {status:res.status});
   return result;
 }
 export function pager(offset, size, total) {
@@ -66,17 +66,19 @@ export async function busy(button, fn, errorBox) {
 
 const routes = {
   overview:['管理总览','总览','LayoutDashboard'], users:['用户管理','用户','Users'],
-  content:['内容管理','内容','BookOpen'], chat:['聊天管理','聊天','MessagesSquare'],
+  content:['内容管理','内容','BookOpen'], vocabulary:['分类词库','词库','Tags','/admin/content?module=vocabulary'],
+  chat:['聊天管理','聊天','MessagesSquare'],
 };
 const section = location.pathname.split('/')[2];
-const page = Object.hasOwn(routes, section) ? section : 'overview';
+const page = section === 'content' && new URLSearchParams(location.search).get('module') === 'vocabulary'
+  ? 'vocabulary' : Object.hasOwn(routes, section) ? section : 'overview';
 const name = routes[page][0];
-document.title = `${name} · 阿卡狄亚工坊 v2`;
+document.title = `${name} · 阿卡狄亚工坊 v2.15`;
 document.querySelectorAll('.brand').forEach(el => {
-  el.innerHTML = '<img src="/admin/crest.png" width="34" height="34" alt="">阿卡狄亚工坊 <span class="version">v2</span>';
+  el.innerHTML = '<img src="/admin/crest.png" width="34" height="34" alt="">阿卡狄亚工坊 <span class="version">v2.15</span>';
 });
-$('nav').innerHTML = Object.entries(routes).map(([key,[title,short,symbol]]) =>
-  `<a href="/admin${key === 'overview' ? '' : '/' + key}" ${key === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span><small>${short}</small></a>`).join('');
+$('nav').innerHTML = Object.entries(routes).map(([key,[title,short,symbol,href]]) =>
+  `<a href="${href || (key === 'overview' ? '/admin' : '/admin/' + key)}" ${key === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span><small>${short}</small></a>`).join('');
 $('title').textContent = name;
 $('trail').innerHTML = `管理后台 ${icon('ChevronRight')} <strong>${name}</strong>`;
 $('logout').innerHTML = icon('LogOut');
@@ -125,8 +127,8 @@ async function start() {
   $('identity').innerHTML = `${avatar(me.username)}<span>${esc(me.username)}</span>${badge('管理员', 'teal')}`;
   $('app').hidden = false;
   $('boot').hidden = true;
-  const {mount} = await import(`/admin/${page}.js`);
-  const refresh = mount(me);
+  const {mount} = await import(`/admin/${page === 'vocabulary' ? 'content' : page}.js`);
+  const refresh = mount(me, page);
   $('reload').onclick = () => busy($('reload'), refresh);
   await $('reload').onclick();
 }

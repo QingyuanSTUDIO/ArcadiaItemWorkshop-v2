@@ -1,4 +1,5 @@
-import { validateDefaultItemRequest } from './default-item-validation.js';
+import { attributeProduct } from './default-item-validation.js';
+import { validatePersonalSnapshot, validateProductPackage } from './workshop-vocabulary.js';
 import { DISPLAY_LIMITS, LORE_LIMITS, validateText } from './product-text.js';
 import { ValidationError } from './validation.js';
 import { entryTimestamp } from './workshop.js';
@@ -73,9 +74,12 @@ function validateFavorite(data) {
   return { name: data.name, author: data.author };
 }
 
-export function validateArchiveRequest(body, username) {
+export function validateArchiveRequest(body, username, vocabulary) {
   plainObject(body, '请求体');
-  exactKeys(body, ['kind', 'id', 'expectedRevision', 'ifUpdatedAt', 'data', 'remove'], '请求体');
+  exactKeys(body, ['kind', 'id', 'expectedRevision', 'ifUpdatedAt', 'data', 'remove', 'legacySnapshot'], '请求体');
+  if (Object.hasOwn(body, 'legacySnapshot')) {
+    check(body.legacySnapshot === true && body.kind === 'private' && !body.remove, '旧版快照只能备份到私人档案');
+  }
   check(['private', 'draft', 'favorite', 'license', 'ledger'].includes(body.kind), 'kind 不合法');
   check(typeof body.id === 'string' && ARCHIVE_ID.test(body.id), 'id 必须为 1 至 96 位字母、数字、点、下划线或短横线');
   check(Number.isSafeInteger(body.expectedRevision) && body.expectedRevision >= 0 && body.expectedRevision < Number.MAX_SAFE_INTEGER,
@@ -100,7 +104,9 @@ export function validateArchiveRequest(body, username) {
     check(body.data?.meta?.point_price === 0, '私有道具 meta.point_price 必须为 0');
     const packageRevision = body.data?.meta?.revision;
     check(Number.isSafeInteger(packageRevision) && packageRevision > 0, '私有道具 meta.revision 必须是正整数');
-    data = validateDefaultItemRequest({ item: body.data, expectedRevision: packageRevision - 1 }, username).item;
+    if (body.legacySnapshot) validatePersonalSnapshot(body.data);
+    else validateProductPackage(body.data, vocabulary);
+    data = attributeProduct(body.data, username).item;
   } else if (body.kind === 'draft') {
     data = validateDraft(body.data);
   } else {

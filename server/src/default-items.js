@@ -18,7 +18,7 @@ export function installDefaultItems(db) {
   }).immediate();
 }
 
-export function createDefaultItemStore(db) {
+export function createDefaultItemStore(db, readVocabulary) {
   const summary = db.prepare(`SELECT version, (SELECT COUNT(*) FROM default_items) AS total
     FROM default_item_catalog WHERE singleton = 1`);
   const products = db.prepare('SELECT package_json FROM default_items ORDER BY id LIMIT ? OFFSET ?').pluck();
@@ -40,7 +40,7 @@ export function createDefaultItemStore(db) {
     // The role can change while the HTTP request body is arriving.
     const admin = publisher.get(userId);
     if (!admin) return { kind: 'forbidden' };
-    const { item, expectedRevision, json } = validateDefaultItemRequest(body, admin.username);
+    const { item, expectedRevision, json } = validateDefaultItemRequest(body, admin.username, readVocabulary());
     const { id, revision } = item.meta;
     if ((revisionOf.get(id) ?? 0) !== expectedRevision || revision !== expectedRevision + 1) {
       return { kind: 'conflict' };

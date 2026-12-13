@@ -67,7 +67,7 @@ label input,label select,label textarea {font-size:14px;font-weight:400;color:va
 .secret input {padding-right:45px}
 #app {display:grid;grid-template-columns:var(--rail) minmax(0,1fr)}
 aside {position:sticky;top:0;display:flex;flex-direction:column;height:100dvh;background:#f9fdfc;border-right:1px solid var(--line);overflow-y:auto}
-aside .brand {min-height:80px;padding:0 19px}
+aside .brand {min-height:80px;padding:0 13px;gap:6px}
 nav {display:grid;gap:6px;padding:29px 15px 22px}
 nav a {display:flex;align-items:center;gap:14px;padding:13px 18px;border-radius:6px;color:#4d6369;font-size:15px;font-weight:550}
 nav a:hover {background:#edf6f3}
@@ -166,6 +166,24 @@ details p {margin:10px 0 17px}
 #entryForm :is(input,textarea,select) {scroll-margin-bottom:88px}
 #entryForm .separated {margin-top:6px}
 #entryForm #changed {color:#975719}
+#vocabularyTabs {margin-bottom:16px}
+#vocabularyTabs [aria-pressed=true] .badge {background:var(--soft);color:var(--accent)}
+#vocabularyLegend {gap:7px;margin-bottom:16px}
+#vocabularyLegend small {margin-left:auto}
+#vocabularyGroups {border-top:1px solid var(--line)}
+.vocabulary-group {display:grid;grid-template-columns:112px 1fr auto;gap:20px;align-items:center;padding:17px 0;border-bottom:1px solid var(--line)}
+.vocabulary-group .row {flex-direction:column;align-items:start;gap:3px}
+.vocabulary-group h2 {font-size:16px}
+.vocabulary-group button {width:86px;color:var(--accent);scroll-margin-bottom:88px}
+.vocabulary-group button:disabled {color:var(--muted)}
+.words {display:flex;flex-wrap:wrap;gap:7px}
+.words .badge {white-space:normal;max-width:100%;padding:4px 9px;font-weight:400;font-size:14px}
+.words .badge:not(.teal) {color:#40545d;background:var(--wash)}
+#vocabularyCurrent {margin-top:16px;max-height:23dvh;overflow:auto}
+#vocabularyCurrent .badge {font-size:13px}
+#vocabularyLength {margin-left:auto;font-weight:400}
+#vocabularyStatus:not(:empty) {color:var(--accent);margin-top:12px}
+#vocabularyForm[inert] {opacity:.65}
 article {display:flex;align-items:flex-start;gap:14px;padding:18px 0;border-bottom:1px solid var(--line)}
 article:first-child {border-top:1px solid var(--line)}
 .post {flex:1}
@@ -234,7 +252,7 @@ article:first-child {border-top:1px solid var(--line)}
 }
 @media(max-width:1200px) {
   :root {--rail:200px;--gutter:25px}
-  aside .brand {font-size:16px;padding:0 12px;gap:7px}
+  aside .brand {font-size:15px;padding:0 9px;gap:5px}
   .metrics {gap:0}
   .metrics a {gap:9px;padding-inline:12px}
   .metrics a>.ico {display:none}
@@ -286,7 +304,7 @@ article:first-child {border-top:1px solid var(--line)}
   #identity .avatar {--size:29px}
   #identity span:not(.avatar) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .page {padding-top:21px;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
-  nav {display:grid;grid-template-columns:repeat(4,1fr);padding:5px 6px calc(5px + env(safe-area-inset-bottom));background:white;border-top:1px solid var(--line);position:fixed;bottom:0;left:0;right:0;z-index:4}
+  nav {display:grid;grid-template-columns:repeat(5,1fr);padding:5px 6px calc(5px + env(safe-area-inset-bottom));background:white;border-top:1px solid var(--line);position:fixed;bottom:0;left:0;right:0;z-index:4}
   nav a {padding:6px 0;gap:3px}
   .heading {margin-bottom:20px;gap:8px}
   h1 {font-size:21px}
@@ -313,6 +331,13 @@ article:first-child {border-top:1px solid var(--line)}
   #login {background-size:auto 47svh;background-position:58% bottom;padding-bottom:26svh}
   #entryForm footer {bottom:calc(61px + env(safe-area-inset-bottom))}
   #entryForm :is(input,textarea,select) {scroll-margin-bottom:calc(150px + env(safe-area-inset-bottom))}
+  #vocabularyLegend small {flex-basis:100%}
+  .vocabulary-group {grid-template-columns:1fr auto;gap:12px;padding:15px 0}
+  .vocabulary-group .row {flex-direction:row;align-items:center;gap:12px}
+  .vocabulary-group .words {grid-column:1/-1;grid-row:2}
+  .vocabulary-group button {width:80px;min-height:42px}
+  #vocabularyValue {font-size:16px}
+  #vocabularyForm button {min-height:44px}
 }
 @media(max-width:450px) {
   #identity span:not(.avatar) {display:none}

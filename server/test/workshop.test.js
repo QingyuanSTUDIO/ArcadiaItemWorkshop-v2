@@ -25,7 +25,8 @@ function setup(t) {
 
 test('v2 packages require unique enumerated tags and one quality; legacy formats and categories are unchanged', () => {
   assert.deepEqual(CATEGORIES, ['商品', '综合商品', '生物', '药品', '改造', '特殊改造', '装备', '武器']);
-  assert.equal(new Set(WORKSHOP_TAGS).size, 44);
+  assert.equal(new Set(WORKSHOP_TAGS).size, 45);
+  assert.ok(WORKSHOP_TAGS.includes('情趣用品'));
   assert.deepEqual(WORKSHOP_QUALITIES, ['劣质', '普通', '非凡', '稀有', '史诗', '传说', '神话', '至高']);
   for (const quality of WORKSHOP_QUALITIES) validateWorkshopContent(content([], quality));
   for (const tag of WORKSHOP_TAGS) validateWorkshopContent(content([tag], '普通'));
@@ -46,7 +47,7 @@ test('SQL counts and orders the full match set but only maps the requested page'
     repo.saveAdminEntry(entry(id));
     repo.updateWorldbookStats(id, { downloadCount: i % 4, likeCount: i % 3, reportCount: 0 });
   }
-  const filter = { module: 'workshop', viewerId: 'author', tags: ['记忆', '魔法'], query: '魔', quality: '普通' };
+  const filter = { module: 'workshop', viewerId: 'author', productCategory: '道具', tags: ['记忆', '魔法'], query: '魔', quality: '普通' };
   const parse = t.mock.method(JSON, 'parse');
   const page = repo.pageWorldbookEntries({ ...filter, limit: 10, offset: 50 });
   assert.equal(page.total, 61);
@@ -103,7 +104,7 @@ test('failed collection rolls back the debit, snapshot, download and collector t
   const { db, repo, user } = setup(t);
   user('reader');
   repo.setPoints('reader', 12);
-  const pack = JSON.stringify({ format: 'arcadia-item', version: 2, meta: { point_price: 12 }, item: {} });
+  const pack = JSON.stringify({ format: 'arcadia-item', version: 2, meta: { tags: [], point_price: 12 }, item: { quality: '普通' } });
   repo.saveAdminEntry({ ...entry('collect'), content: pack });
   const collect = () => repo.collectWorkshopEntry('collect', 'reader', { free: false, expectedPrice: 12, ifUpdatedAt: now });
   db.exec(`CREATE TEMP TRIGGER reject_collection BEFORE INSERT ON workshop_collectors
@@ -159,15 +160,19 @@ test('legacy SQLite migrates once, preserving reactions, literal tags, messages,
   const price = 4;
   const operationId = 'd'.repeat(32);
   const snapshot = JSON.stringify({ format: 'arcadia-item', version: 2, meta: { point_price: price }, item: {} });
-  repo.saveAdminEntry({ ...entry('snapshot'), content: snapshot, authorId: 'a' });
+  db.prepare(`INSERT INTO worldbook_entries(id,module,worldbook_name,uid,name,content,author_id,created_at,updated_at)
+    VALUES ('snapshot','workshop','','snapshot','snapshot',?,'a',?,?)`).run(snapshot, now, now);
   repo.setPoints('b', 10);
   const collect = () => repo.collectWorkshopEntry('snapshot', 'b', { free: false, expectedPrice: price, ifUpdatedAt: now });
   assert.equal(collect().points, 6);
   repo.deleteWorldbookEntry('snapshot');
   assert.deepEqual(repo.redeemPoints('b', operationId, 2), { points: 4 });
+  // Simulate the 2.14 schema where workshop_facets exists but contains only tags and quality.
+  db.exec("DELETE FROM workshop_facets WHERE kind = 'productCategory'");
   db.close();
   db = openDatabase(filename);
   repo = createRepository(db);
+  assert.equal(repo.pageWorldbookEntries({ module: 'workshop', productCategory: '道具' }).total, 2);
   assert.deepEqual(repo.redeemPoints('b', operationId, 2), { points: 4 });
   assert.deepEqual(collect(), { points: 4, alreadyOwned: true,
     item: { id: 'snapshot', name: 'snapshot', content: snapshot, authorName: 'author' } });

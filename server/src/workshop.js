@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { equippedTitle } from './creator.js';
-import { validateWorkshopProduct } from './workshop-vocabulary.js';
+import { validateStoredWorkshopProduct, validateWorkshopContent } from './workshop-vocabulary.js';
 
 export function installWorkshopInteractions(db) {
   db.transaction(() => {
@@ -47,7 +47,7 @@ export function entryTimestamp(previous) {
   return new Date(last >= Date.now() ? last + 1 : Date.now()).toISOString();
 }
 
-export function createWorkshop(db, entryRow, points) {
+export function createWorkshop(db, entryRow, points, readVocabulary) {
   function describe(rows, viewerId) {
     const votes = new Map();
     const owned = new Set();
@@ -77,6 +77,7 @@ export function createWorkshop(db, entryRow, points) {
   }
 
   const save = db.transaction(entry => {
+    validateWorkshopContent(entry.content, readVocabulary());
     const { id, authorId, name, uid, worldbookName, createOnly, ifUpdatedAt } = entry;
     if ((createOnly && id) || (!id && ifUpdatedAt !== undefined)) return { kind: 'conflict' };
     const fields = 'id, author_id, worldbook_name, uid, updated_at';
@@ -140,7 +141,7 @@ export function createWorkshop(db, entryRow, points) {
     const { updated_at, ...item } = row;
     if (updated_at !== ifUpdatedAt) return { kind: 'conflict' };
     // This can predate validation on publish. Validate before any debit.
-    const pack = validateWorkshopProduct(item.content);
+    const pack = validateStoredWorkshopProduct(item.content);
     const price = pack?.meta?.point_price;
     if (!pack?.item || typeof pack.item !== 'object' || Array.isArray(pack.item) || !Number.isSafeInteger(price) || price < 0) {
       return { kind: 'invalid' };

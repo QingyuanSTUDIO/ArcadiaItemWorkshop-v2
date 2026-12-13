@@ -15,7 +15,7 @@ function privatePackage(id, name, revision = 1) {
   return {
     format: 'arcadia-item', version: 2,
     meta: { id, revision, author: 'client-forged', world: '浮岛', category: '道具', tags: ['魔法'], point_price: 0, redeem_price: 12 },
-    item: { item_name: name, item_type: '道具', quantity: 1, unit: '枚', quality: '非凡', effect: ['发出回音'] },
+    item: { item_name: name, item_type: '工具', quantity: 1, unit: '枚', quality: '非凡', effect: ['发出回音'] },
     lore: { keywords: ['回音'], usage: '握在手中' },
     display: { summary: '一件测试私有道具', author_note: '', cover: '' },
   };

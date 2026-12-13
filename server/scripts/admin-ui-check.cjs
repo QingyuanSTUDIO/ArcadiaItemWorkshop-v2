@@ -8,6 +8,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createServer } = require('node:net');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const builtin = require('../src/workshop-vocabulary.json');
 
 async function check() {
   const output = process.env.ADMIN_SCREENSHOT_DIR || join(tmpdir(),'arcadia-admin-ui');
@@ -70,10 +71,12 @@ async function check() {
         const layout = await page.evaluate(() => ({
           width:document.documentElement.scrollWidth,
           icons:[...document.querySelectorAll('svg.ico')].filter(el=>el.getClientRects().length>0).some(el=>el.getBBox().width>0),
-          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2'),
+          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.15'),
+          fits:[...document.querySelectorAll('.brand, #nav, #nav a, dialog[open], .words')].every(el=>el.scrollWidth <= el.clientWidth+1),
         }));
         assert.ok(layout.width<=width+1,`${name} ${width}: ${layout.width}`);
         assert.ok(layout.version && layout.icons,`${name} ${width}: version or icons missing`);
+        assert.ok(layout.fits,`${name} ${width}: clipped navigation, dialog or vocabulary`);
         if (focus && width < 700) {
           const visible = await page.locator(focus === '#chatTabs' ? '#saveAnnouncement' : '#runCleanup').evaluate(el => {
             const {top,bottom} = el.getBoundingClientRect();
@@ -116,7 +119,9 @@ async function check() {
     assert.equal(await page.isChecked('#enabled'),false); assert.equal(await page.inputValue('#uid'),'new-uid');
     await click('#add'); await page.fill('#name','重复编号'); await page.fill('#wb','阿卡狄亚'); await page.fill('#uid','new-uid'); await click('#save');
     await wait('#entryError:not(:empty)'); assert.match(await page.innerText('#entryError'),/UID/);
-    await click('#cancel'); await click('#yes'); await click('#nav a[href="/admin/chat"]');
+    await click('#cancel'); await click('#yes');
+    await checkVocabulary(page, click, wait, shot, base, (path, body) => post(path,body,admin.token));
+    await click('#nav a[href="/admin/chat"]');
     await wait('[data-status]'); await shot('chat');
     await click('[data-status="hidden"]'); await wait('[data-status="published"]'); await click('[data-status="published"]');
     await page.setViewportSize({width:390,height:844}); await click('#usersTab'); await wait('[data-mute]');
@@ -125,7 +130,7 @@ async function check() {
     await checkChatSettings(page, click, wait, shot, base, (path, body) => post(path,body,admin.token));
     await click('#logout'); await click('#yes'); await wait('#loginBtn');
     assert.deepEqual(errors,[]);
-    console.log('PASS admin v2 login, users, actions, overview, editor, chat, announcement, cleanup, logout, responsive layouts:',output);
+    console.log('PASS admin v2.15 login, users, actions, overview, editor, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
   } catch(e) {
     console.error(errors,await page?.locator('[role=alert]').allTextContents());
     await page?.screenshot({path:join(output,'failure.png')}).catch(()=>{}); throw e;
@@ -133,6 +138,106 @@ async function check() {
     await browser?.close();
     if (child.exitCode===null) {const exit=once(child,'exit');child.kill();await exit;}
   }
+}
+
+async function checkVocabulary(page, click, wait, shot, base, post) {
+  const url = `${base}/api/workshop/vocabulary`, route = 'admin/workshop/vocabulary';
+  const input = '#vocabularyValue', submit = '#vocabularySubmit';
+  const group = name => `button[data-group="${name}"]`;
+  const checkGroups = async (key, current) => {
+    await wait('#vocabularyGroups:not([inert]) [data-group]');
+    const rows = await page.locator('.vocabulary-group').evaluateAll(els => els.map(el => ({
+      name:el.querySelector('h2').textContent, quota:el.querySelector('small').textContent,
+      words:[...el.querySelectorAll('.words .badge')].map(b => b.textContent),
+      added:[...el.querySelectorAll('.words .teal')].map(b => b.textContent),
+      disabled:el.querySelector('button').disabled,
+    })));
+    assert.deepEqual(rows, Object.entries(builtin[key]).map(([name, fixed]) => {
+      const words = current[key][name], added = words.slice(fixed.length);
+      assert.deepEqual(words.slice(0, fixed.length), fixed);
+      return {name, quota:`已追加 ${added.length} / 20`, words, added, disabled:added.length === 20};
+    }));
+    assert.equal(await page.innerText('#vocabularyRevision'), `词库版本 ${current.revision}`);
+  };
+  const writes = [];
+  const record = req => { if (req.url() === `${base}/api/${route}`) writes.push(req.postDataJSON()); };
+  page.on('request', record);
+  const send = async (kind, group, value, expectedRevision, status = 200) => {
+    const [res] = await Promise.all([page.waitForResponse(`${base}/api/${route}`), click(submit)]);
+    assert.equal(res.request().method(), 'POST');
+    assert.deepEqual(res.request().postDataJSON(), {kind, group, value, expectedRevision});
+    assert.equal(res.status(), status);
+    if (status === 200) await page.locator('#vocabularyDialog').waitFor({state:'hidden'});
+    else await wait('#vocabularyError:not(:empty)');
+    return res.json();
+  };
+  const [initial] = await Promise.all([page.waitForResponse(url), click('#nav a[href="/admin/content?module=vocabulary"]')]);
+  assert.equal(initial.request().method(), 'GET');
+  let current = await initial.json();
+  assert.ok(Number.isSafeInteger(current.revision));
+  assert.deepEqual(current, {revision:current.revision,...builtin});
+  assert.match(await page.title(), /分类词库.*v2\.15/);
+  assert.equal(await page.locator('#nav [aria-current] small').textContent(), '词库');
+  assert.equal(await page.locator('#add, #entryForm, #modules').count(), 0);
+  await checkGroups('types', current);
+  await shot('vocabulary-types');
+  await click(group('道具'));
+  assert.ok(await page.isDisabled(submit));
+  for (const invalid of ['器材A','星 图','星图、地图','图'.repeat(13),'工具','头饰']) {
+    await page.fill(input, invalid);
+    assert.ok(await page.isDisabled(submit), invalid);
+    assert.ok(await page.innerText('#vocabularyError'));
+  }
+  await page.fill(input,'伞'); assert.ok(await page.isEnabled(submit));
+  await click('#vocabularyCancel'); assert.deepEqual(writes, []);
+  await click(group('道具')); assert.equal(await page.inputValue(input), '');
+  await page.fill(input,'星图');
+  current = await send('type','道具','星图',current.revision);
+  assert.equal(current.types.道具.at(-1), '星图');
+  await checkGroups('types', current);
+  await click('[data-kind="tag"]'); await checkGroups('tagGroups', current);
+
+  // Another session advances the revision while the admin has a name ready to submit.
+  await page.setViewportSize({width:320,height:720});
+  await click(group('用途')); await page.fill(input,'照明');
+  const other = await post(route,{kind:'tag',group:'用途',value:'导航',expectedRevision:current.revision});
+  await send('tag','用途','照明',current.revision,409);
+  assert.match(await page.innerText('#vocabularyError'), /刷新.*重新确认/);
+  assert.ok(await page.isHidden(submit));
+  await shot('vocabulary-conflict');
+  await page.route(url, r=>r.fulfill({status:503,json:{error:'暂时无法读取词库'}}), {times:1});
+  await click('#vocabularyRefresh'); await wait('#vocabularyError:has-text("暂时无法读取词库")');
+  assert.equal(await page.inputValue(input), '照明');
+  await click('#vocabularyRefresh'); await wait('#vocabularyStatus:not(:empty)');
+  assert.equal(await page.inputValue(input), '照明');
+  assert.match(await page.innerText('#vocabularyCurrent'), /导航/);
+  assert.equal(writes.length, 2, 'refresh must not retry the write');
+  await checkGroups('tagGroups', other);
+  current = await send('tag','用途','照明',other.revision);
+  assert.deepEqual(current.tagGroups.用途.slice(-2), ['导航','照明']);
+
+  for (const suffix of '一二三四五六七八九十甲乙丙丁戊己庚辛壬') {
+    current = await post(route,{kind:'tag',group:'题材',value:'主题'+suffix,expectedRevision:current.revision});
+  }
+  await click('#reload'); await checkGroups('tagGroups', current);
+  await page.setViewportSize({width:320,height:720});
+  const last = '春夏秋冬日月星辰山川云海';
+  await page.evaluate(() => scrollTo(0,document.documentElement.scrollHeight));
+  assert.ok(await page.locator(group('题材')).evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector('#nav').getBoundingClientRect().top));
+  await click(group('题材')); await page.fill(input,last);
+  assert.equal(await page.innerText('#vocabularyLength'), '12 / 12');
+  assert.ok(await page.locator('#vocabularyCurrent').evaluate(el => el.lastElementChild.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom+1));
+  assert.ok(await page.locator(submit).evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  current = await send('tag','题材',last,current.revision);
+  assert.ok(await page.isDisabled(group('题材')));
+  assert.ok(await page.isEnabled(group('物品')));
+  assert.equal(writes.length, 4);
+  page.off('request', record);
+  await page.reload(); await checkGroups('types', current);
+  await click('[data-kind="tag"]'); await checkGroups('tagGroups', current);
+  await page.evaluate(() => scrollTo(0,0));
+  await shot('vocabulary-tags');
+  console.log('PASS vocabulary: fixed groups, single additions, validation, cancel, 409, refresh/reconfirm, per-group cap and reload');
 }
 
 async function checkChatSettings(page, click, wait, shot, base, post) {

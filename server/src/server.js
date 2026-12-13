@@ -10,10 +10,11 @@ import { validateArchiveRequest, validateQuestClaim } from './archive.js';
 import { createRepository, openDatabase } from './database.js';
 import { entryTimestamp } from './workshop.js';
 import { MAX_POINTS } from './points.js';
-import { WORKSHOP_TAGS, validateWorkshopContent } from './workshop-vocabulary.js';
+import { BUILTIN_VOCABULARY, WORKSHOP_TAGS } from './workshop-vocabulary.js';
 import { bannableIp, requestNetwork } from './network.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 // HTTP tests supply their own configuration and must not read local service settings.
 if (!process.env.NODE_TEST_CONTEXT) loadEnvFile(path.join(ROOT, '.env'));
 const PORT = parseInteger(process.env.PORT, 9191, 1, 65535);
@@ -87,11 +88,18 @@ function nonNegativeInteger(value, fallback = 0) {
 function worldbookPage(params, module, userId) {
   const workshop = module === 'workshop';
   const mine = workshop && params.get('mine') === '1';
+  const productCategory = workshop ? params.get('productCategory') : null;
+  if (productCategory && !Object.hasOwn(BUILTIN_VOCABULARY.types, productCategory)) {
+    throw new ValidationError('productCategory 不是允许的商品分类');
+  }
   const tags = workshop ? [...new Set(params.getAll('tag').map(tag => tag.trim().toLowerCase()).filter(Boolean))] : [];
-  if (tags.length > WORKSHOP_TAGS.length) throw new ValidationError(`最多筛选 ${WORKSHOP_TAGS.length} 个标签`);
+  if (tags.length > WORKSHOP_TAGS.length) {
+    const limit = Object.values(repository.getWorkshopVocabulary().tagGroups).flat().length;
+    if (tags.length > limit) throw new ValidationError(`最多筛选 ${limit} 个标签`);
+  }
   const requestedLimit = Number(params.get('limit'));
   const page = repository.pageWorldbookEntries({
-    module, viewerId: userId, worldbookName: params.get('worldbook'), category: params.get('category'),
+    module, viewerId: userId, worldbookName: params.get('worldbook'), category: params.get('category'), productCategory,
     query: (params.get('q') || '').trim().slice(0, 100), sort: params.get('sort'),
     authorId: mine ? userId : params.get('authorId'), author: params.get('author')?.trim(), includeReview: mine,
     tags, match: params.get('match'), quality: workshop ? params.get('quality')?.trim() : '',
@@ -107,7 +115,6 @@ function saveWorkshop(req, res, body, authorId) {
   if (body.createOnly !== undefined && typeof body.createOnly !== 'boolean') throw new ValidationError('createOnly 必须为布尔值');
   if (body.content != null && typeof body.content !== 'string') throw new ValidationError('content 必须为字符串');
   const content = body.content || '';
-  validateWorkshopContent(content);
   const result = repository.saveWorkshopEntry({
     id: body.id ? String(body.id) : '', uid: body.uid == null ? undefined : String(body.uid),
     worldbookName: body.worldbookName == null ? undefined : String(body.worldbookName),
@@ -410,7 +417,8 @@ async function handle(req, res, direct = false) {
           : repository.pageArchive(user.id, kind, offset, limit);
         return send(req, res, 200, page);
       }
-      const command = validateArchiveRequest(await readBody(req), user.username);
+      const body = await readBody(req);
+      const command = validateArchiveRequest(body, user.username, body?.kind === 'private' ? repository.getWorkshopVocabulary() : undefined);
       const result = command.remove
         ? repository.removeArchiveItem(user.id, command)
         : repository.saveArchiveItem(user.id, command);
@@ -434,9 +442,18 @@ async function handle(req, res, direct = false) {
       endSession(cookieValue(req, 'arcadia_admin'));
       return send(req, res, 200, { ok: true }, sessionCookie(req));
     }
+    if (req.method === 'GET' && url.pathname === '/api/workshop/vocabulary') {
+      return send(req, res, 200, repository.getWorkshopVocabulary());
+    }
     if (url.pathname.startsWith('/api/admin/')) {
       const admin = requireAdmin(req, res);
       if (!admin) return;
+      if (req.method === 'POST' && url.pathname === '/api/admin/workshop/vocabulary') {
+        const result = repository.appendWorkshopVocabulary(admin.id, await readBody(req));
+        if (result.kind === 'forbidden') return send(req, res, 403, { error: '仅管理员可追加词库' });
+        if (result.kind === 'conflict') return send(req, res, 409, { error: '词库版本已变化，请刷新后重试' });
+        return send(req, res, 200, result);
+      }
       if (req.method === 'GET' && url.pathname === '/api/admin/overview') {
         const days = url.searchParams.get('days') === '30' ? 30 : 7;
         return send(req, res, 200, repository.adminOverview(days));
@@ -549,7 +566,11 @@ async function handle(req, res, direct = false) {
         return send(req, res, 200, { items: repository.listWorldbookEntries({ module, worldbookName: url.searchParams.get('worldbook') || '' }) });
       }
       if (req.method === 'POST' && url.pathname === '/api/admin/worldbook') {
-        const body = await readBody(req); const requestedModule = body.module; const module = requestedModule === 'workshop' || requestedModule === 'review' ? 'workshop' : 'worldbook'; const now = new Date().toISOString();
+        const body = await readBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ValidationError('请求体必须是对象');
+        const requestedModule = body.module;
+        const module = requestedModule === 'workshop' || requestedModule === 'review' ? 'workshop' : 'worldbook';
+        const now = new Date().toISOString();
         const existing = body.id ? repository.getWorldbookEntry(String(body.id)) : null;
         if (body.id && !existing) return send(req, res, 404, { error: '条目已不存在，请刷新' });
         if ((existing && existing.module !== module) || (!existing && requestedModule === 'review')) {
@@ -562,7 +583,7 @@ async function handle(req, res, direct = false) {
         if (sameName && sameName.id !== body.id) return send(req, res, 409, { error: '已有同名条目，请更换名称' });
         const entry = { id: existing?.id || crypto.randomUUID(), module, name,
           worldbookName: String(body.worldbookName || ''), uid: String(body.uid || existing?.uid || crypto.randomUUID()),
-          content: module === 'workshop' ? String(body.content || '') : String(body.content || '').slice(0, 20000),
+          content: module === 'workshop' ? body.content ?? '' : String(body.content || '').slice(0, 20000),
           category: body.category || '商品',
           strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}),
           enabled: body.enabled === false ? 0 : 1, authorId: existing ? existing.authorId : admin.id,
@@ -716,7 +737,7 @@ async function handle(req, res, direct = false) {
       return send(req, res, 404, { error: '聊天接口不存在' });
     }
     if (req.method === 'GET' && url.pathname === '/api/health') {
-      return send(req, res, 200, { ok: true, service: 'arcadia-item-workshop-v2', version: '0.1.0' });
+      return send(req, res, 200, { ok: true, service: 'arcadia-item-workshop-v2', version });
     }
     if (req.method === 'GET' && url.pathname === '/api/items') {
       const category = url.searchParams.get('category') || '';

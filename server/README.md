@@ -1,11 +1,12 @@
-# ArcadiaItemWorkshop v2 Server
+# ArcadiaItemWorkshop v2 Server 2.15.0
 
 阿卡狄亚物品创意工坊的 SQLite API 底座，面向 Debian 12 + 宝塔 Nginx 部署。
 
 ## 当前功能
 
 - 旧版 `/api/items`：校验 `arcadia-item` v1 的八个分类和十个内容标签，支持上传、查询、分页与按来源去重举报，5 次有效举报后隐藏；
-- 普通工坊：v2 商品标签和品质筛选、作者编辑、赞踩举报、收录快照、积分及创作者称号；
+- 普通工坊：v2 商品分类、标签和品质筛选、作者编辑、赞踩举报、收录快照、积分及创作者称号；
+- 2.15 分类词库：固定 11 个商品大类与 4 个标签组，管理员只能在组内追加。公开读取全量词库，商品包格式仍为 `arcadia-item` v2；
 - 终端 2.13 支持私人道具归档、兑换权找回、狄隆流水和任务奖励去重。世界书正文与关键词由终端生成。
 - 基础道具：管理员发布独立的 v2 商品目录，登录玩家可分批拉取，用于更新酒馆本地的系统默认世界书；
 - `/admin` v2 管理网站，支持桌面侧栏与手机底部导航，所有静态资源均由本服务提供；
@@ -22,12 +23,12 @@ Set-Location -LiteralPath '.\server'
 $node22 = (Get-Command node -CommandType Application).Source
 & $node22 --version
 & $node22 --test
-& $node22 --test .\scripts\local-product-integration.mjs
+& $node22 --test .\test\workshop-vocabulary.test.js .\test\product-fields.test.js
 ```
 
-`--test` 运行全套后端测试，使用回环监听、内存库和独立临时目录。只跑商品字段回归可用 `& $node22 --test .\test\product-fields.test.js`。不要用 `npm start` 代替测试命令，它会使用服务配置中的数据库。
+`--test` 运行全套后端测试，使用回环监听、内存库和独立临时目录。最后一行只跑词库、分类筛选和商品字段回归。不要用 `npm start` 代替测试命令，它会使用服务配置中的数据库。
 
-最后一条命令单独运行前后端联测。脚本默认从同级仓库 `XPL_Statusbar/src/network` 只读加载 `entries.mjs` 和 `drafts.js`。目录不同时，可先设置 `$env:XPL_NETWORK_DIR` 指向这两个文件所在目录。脚本在内存中提供编辑器上下文，调用实际的草稿编译、商品校验和世界书编解码函数。后端子进程仅监听 `127.0.0.1` 的临时端口，使用 `:memory:` 和临时账号，结束后关闭。测试覆盖草稿恢复、基础和私人道具、交易所收录、删除原作后恢复授权、没有 `extra` 的世界书回读及旧字段合并。无需浏览器、酒馆实例或远程服务。
+可另行执行 `& $node22 --test .\scripts\local-product-integration.mjs` 进行前后端联测。脚本从同级仓库 `XPL_Statusbar/src/network` 只读加载 `entries.mjs` 和 `drafts.js`，可用 `$env:XPL_NETWORK_DIR` 改目录。它会比对前端仓库根目录与后端 `src` 下的 `workshop-vocabulary.json`，然后验证草稿编译、默认和私人保存、交易所收录、删除原作后的授权恢复、世界书编解码和旧文案合并。联测只用回环临时端口、内存库和临时账号，不需要酒馆实例或远程服务。
 
 ## 本地启动
 
@@ -119,15 +120,38 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 沿用已有 v2 库；启动时自动迁移工坊索引、互动、称号、积分和收录数据，并在独立事务中创建 `default_items`（商品）、`default_item_catalog`（目录版本）、`user_archive`（账号归档）、`point_ledger`（积分流水）和 `quest_claims`（任务领取记录）。无需手工删表、重建库或从普通工坊导入。新目录初始为空，重复启动不会清空目录或重置版本。玩家更新前也应备份本地世界书。
 
+2.15 部署时须包含 `src/workshop-vocabulary.json`。首次启动会在 `workshop_facets` 中补齐已有工坊条目的商品分类索引，不改写原包或快照。`workshop_vocabulary_additions` 仅保存本库的追加内容和修订号，随 SQLite 一起备份、恢复；重启无需重新追加。不同数据库不共用扩展词。
+
 ## API
 
 ### 健康检查与旧版条目
 
-- `GET /api/health`
+- `GET /api/health` 返回 `ok`、`service` 和 `package.json` 中的 `version`（2.15.0）。
 - `GET /api/items?q=关键词&category=武器&limit=30&offset=0`
 - `GET /api/items/:id`
 - `POST /api/items`
 - `POST /api/items/:id/report`，请求体：`{"reason":"举报理由"}`
+
+### 2.15 商品分类与词库
+
+**公开读取**：`GET /api/workshop/vocabulary` 通过常规 API 入口访问，不需要登录。HTTP 200 直接返回 `{revision, types, tagGroups}`，没有 `data` 或 `item` 包装。`revision` 从整数 1 开始，独立于商品修订号和基础目录版本。`types`、`tagGroups` 是按组名索引的字符串数组，先列出 `src/workshop-vocabulary.json` 的内置值，再按追加顺序列出扩展值。
+
+- `types` 的键固定为道具、装备、饰品、武器、消耗品、材料、纪念品、改造、纹身、生物、特殊。完整商品的 `meta.category` 必须是其中一项，`item.item_type` 必须精确匹配该组内的值。例如「饰品 / 吊坠」有效，「道具 / 吊坠」和「道具 / 道具」无效，不自动去空格、推断或转换旧分类。
+- `tagGroups` 的键固定为物品、用途、特性、题材。`meta.tags` 必须是数组，可空，最多 20 个不重复的词库标签，允许跨组选择。物品组含「情趣用品」。
+
+**仅管理员追加**：`POST /api/admin/workshop/vocabulary` 沿用管理员登录及封禁检查，每次只收以下四个字段。例如从初始词库追加一个物品类型：
+
+```json
+{"kind":"type","group":"道具","value":"星盘","expectedRevision":1}
+```
+
+成功返回 HTTP 200 和与 GET 同形的**全量词库**，此时 `revision` 为 2。再追加一个标签可发 `{"kind":"tag","group":"用途","value":"观星","expectedRevision":2}`。只允许 `type` 对应已有大类、`tag` 对应已有标签组。不能新建组、改名、删除或重排。
+
+- `value` 限 1 至 12 个汉字（Unicode `Unified_Ideograph`），不接受空白、数字、标点或多个名称。类型在所有大类内唯一，标签在所有标签组内唯一，均包括内置项。每个大类最多追加 20 个类型，每个标签组最多追加 20 个标签，不计内置项。
+- 保留名称：金钱、货币、全部、不限、无、其他、未分类、无具体部位，以及本类词库的组名。物品类型还不能使用旧世界书分类名。
+- `expectedRevision` 必须是最近读取的正安全整数。服务器在同一 SQLite 写事务中复核管理员身份、修订号、重名与配额，成功才加一。参数错误、重复、保留名或超额返回 400；旧修订号返回 409，应重新 GET 并核对后再提交。并发提交同一版本最多成功一次。
+
+管理员也可在 `/admin/content?module=vocabulary` 的「分类词库」页面追加。基础道具、普通私人备份、作者发布或更新、管理员编辑工坊、转入工坊和审核重新上架都使用当前词库。`kind:"draft"` 仍允许不完整的分类、类型和标签文本。历史纯文本及旧包读取保持原样；只含索引和价格的精简 v2 写入仍校验标签和品质。只要有 `item.item_type`，即使值为空、缺少 `meta.id` 或没有 `lore`，也按完整商品校验。结构化世界书正文仅用于本地，不能代替商品包发布。
 
 ### v2 商品包文案与恢复
 
@@ -148,11 +172,15 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 新旧字段可以共存，服务端不合并、不截断、不回写历史包。编辑器优先使用非空的 `mechanism_usage` 和 `safety_override`，缺失时分别从 `background`、`usage`、`mechanism` 拼接和从 `limitations` 回填。三个旧字段填满后加上中文标签和分段共 1817 字，仍可重新保存。
 
-交易所发布、后台写入或转入工坊、首次收录时都会校验完整商品包的物品资料、AI 须知和发布信息。收录价和单次兑换价均须为 0 至 999999999 的整数。缺少兑换价的旧商品需要作者补价后才能首次收录。字段错误返回 400，首次收录失败不扣分、不生成授权。历史纯文本和只含索引信息、价格等的精简记录沿用原行为。恢复私人道具或草稿时读取 `item.data`，恢复兑换权时解析 `kind=license` 的原始 `item.content`，无需重新收录，也不依赖当前在售版本。
+已上架旧商品首次收录可保留旧分类、自由填写的非空类型和旧标签，不要求作者仅为词库升级而重发。对完整商品仍检查物品资料、文案安全和价格：收录价与单次兑换价均须为 0 至 999999999 的整数，缺少兑换价的旧商品需要作者补价。字段错误返回 400，不扣分、不生成授权。恢复私人道具或草稿时读取 `item.data`，恢复兑换权时解析 `kind=license` 的原始 `item.content`，无需重新收录，也不依赖当前在售版本。
 
 ### 普通工坊与账号
 
 以下接口沿用现有账号登录和封禁检查。酒馆使用 `POST /api/auth/login` 返回的 `token`，请求头为 `Authorization: Bearer <token>`。普通工坊根路径为 `/api/worldbook/workshop`，与主世界书 `/api/worldbook` 分开。
+
+**两种分类筛选**：词库同步成功后可用 `GET /api/worldbook/workshop?productCategory=饰品&limit=10&offset=0`。`productCategory` 只接受上述 11 个大类，空值不筛选，未知值返回 400。优先按 v2 包内 `meta.category` 归类；无包、无可识别分类时退回外层 `category`。旧名称映射为「药品 → 消耗品」「特殊改造 → 改造」「商品、综合商品 → 道具」，其他同名分类直接匹配。分类索引在写入或更新时维护，列表先在 SQLite 筛选，再计数、排序和分页。
+
+未同步时可继续使用原 `category` 参数，只匹配外层八类：商品、综合商品、生物、药品、改造、特殊改造、装备、武器。两个参数同时传入时取交集。例如外层 `category=装备` 可包含包内 `productCategory=饰品` 的商品。返回条目的外层 `category` 及世界书写入协议不变。
 
 - **浏览**：`GET /api/worldbook/workshop?tag=魔法&tag=记忆&match=all&quality=稀有&limit=20&offset=0`。`tag` 可重复，默认要求全部命中，`match=any` 表示任一命中。支持 `q`（名称、作者、标签）、`worldbook`、`category`、`author`、`authorId`、`mine=1`（自己发布及待审的作品）。先筛选计数再分页，`limit` 可取 10、20、50，默认 10；`sort` 可取 `newest`、`oldest`、`downloads_desc`、`downloads_asc`、`likes_desc`、`likes_asc`。响应含 `items`、`total`、`limit`、`offset`、`creator`，条目含 `myVote`、`owned`、`authorTitle`。
 - **发布和修改**：向根路径 POST 条目，`content` 是字符串，v2 商品使用 JSON 字符串，`meta.tags` 最多 20 个不重复的固定标签，`item.quality` 须为八档品质之一；保留历史文本兼容。新建建议传 `createOnly: true`，修改须为原作者，带回 `id`、`uid`、`worldbookName` 及 `ifUpdatedAt: 原 updatedAt`，冲突返回 409。仅原作者可 `DELETE /api/worldbook/workshop/:id`。
@@ -166,6 +194,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 - **读取归档**：`GET /api/archive?kind=private|draft|favorite|license|ledger&offset=0&limit=50`，`kind` 每次只能选一个。
 - **私人道具**：`POST /api/archive` 接受 `{kind:"private", id, expectedRevision, data}`。`data` 必须是标准 `arcadia-item` v2 包，`meta.id` 必须等于 `id`、`meta.point_price` 必须为数字 `0`，其余内容沿用基础道具验证；作者由服务端写为当前账号，不做重名检查。响应 `{item:{id,revision,data,updatedAt}}`。
+- **旧私人快照**：备份旧类型或旧标签时可在请求顶层附加 `legacySnapshot:true`，保留历史分类、类型和标签，不放宽商品结构、文案及其他字段校验。仅适用于写入本人的 `private` 归档，不能用于删除、上架或发布基础道具。公开发布前仍须改为当前词库选项。
 - **未发布草稿**用 `kind:"draft"`，`data` 结构为 `{values, section}`，`section` 为 `basic`、`lore` 或 `offer`。`values` 是扁平对象，值均为字符串，允许空值和未完成文案。支持上表中去掉 `lore.` 和 `display.` 前缀的全部字段，以及 `item_name`、`item_type`、`quantity`、`unit`、`quality`、`slot`、`form`、`wear_state`、`durability`、`item_attr`、`effect`、`origin`、`price`、`category`、`world`、`tags`、`point_price`、`redeem_price`、`instruction`。草稿的 `keywords` 是最多 1200 字的编辑器原文，编译后才变为数组。`effect`、`tags`、`keywords`、`instruction` 可以换行。展示字段仍为单行。拒绝未知字段，不保存账号、owner、引用或密钥字段。单条序列化数据最多 64 KiB。
 - **收藏**：`kind:"favorite"` 使用 `id` 作为已发布 offer ID，`data` 形状为 `{name,author}`。服务端从真实已发布作品取得并存储名称、作者，不信任客户端值。收藏 GET 条目另含 `offer`：返回最新可见作品（与当前工坊列表单条结构相同），作品已下架、删除或待审时为 `null`。
 - **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。
@@ -191,7 +220,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
       "id": "base.echo-stone", "revision": 1, "world": "浮岛", "category": "道具",
       "tags": ["魔法", "记忆"], "point_price": 0, "redeem_price": 12
     },
-    "item": { "item_name": "回音石", "item_type": "道具", "quantity": 1, "unit": "枚", "quality": "非凡", "effect": ["回放声音"] },
+    "item": { "item_name": "回音石", "item_type": "工具", "quantity": 1, "unit": "枚", "quality": "非凡", "effect": ["回放声音"] },
     "lore": {
       "keywords": ["回音", "留声石"],
       "mechanism_usage": "握在手心录音。\n轻敲两次回放。",
@@ -205,7 +234,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
 - 新建用 `expectedRevision: 0`、`meta.revision: 1`。更新保留 `meta.id`，传入当前修订号 `n` 和新修订号 `n+1`。可改名；去掉首尾空白后的名称在基础目录内唯一。发布不会写入普通工坊、主世界书或收录表。
-- `meta.id` 为 1 至 96 个英文字母、数字、下划线、点或短横线。`meta.point_price` 必须为数字 0，`redeem_price` 必填且为 0 至 999999999 的整数。标签和品质使用 `src/workshop-vocabulary.js` 的固定词库，数量为 1 至 9999 的整数；装备、饰品或指定部位的商品必须有非空部位且数量为 1。
+- `meta.id` 为 1 至 96 个英文字母、数字、下划线、点或短横线。`meta.point_price` 必须为数字 0，`redeem_price` 必填且为 0 至 999999999 的整数。分类、类型和标签使用当前词库，品质使用固定八档，数量为 1 至 9999 的整数；装备、饰品或指定部位的商品必须有非空部位且数量为 1。
 - 文案遵循上方 v2 商品包规则。`meta` 和 `item` 中的文本保持单行。`item.effect` 最多 12 项，每项最多 220 字且不含分号，名称不可用 `/` 开头。拒绝自定义字段、原始 `content`、`strategy`、`position` 等。
 - 成功返回 HTTP 200 和 `{item, version}`，`item.meta.author` 由服务器写为本次发布者的当前用户名。商品写入和目录版本加一在同一事务中完成。结构错误返回 400，未登录 401，禁止访问或非管理员写入 403，过期、跳号、重复创建或同名冲突 409；失败不增加版本。
 

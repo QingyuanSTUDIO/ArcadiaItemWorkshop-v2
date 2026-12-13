@@ -136,8 +136,9 @@ test('collect charges and counts only once, returns the original package after e
 
 test('first collection requires a published workshop entry with one priced v2 item', async t => {
   const { api, owner, other, admin } = await start(t);
-  for (const [i, content] of ['text', priced(-1), priced(2.5), priced('1'), pack(),
-    JSON.stringify({ format: 'arcadia-item', version: 2, meta: { point_price: 1 }, item: [] })].entries()) {
+  const malformed = JSON.stringify({ format: 'arcadia-item', version: 2, meta: { point_price: 1 }, item: [] });
+  await api(manage, admin, { module: 'workshop', name: '无效物品', content: malformed }, 400);
+  for (const [i, content] of ['text', priced(-1), priced(2.5), priced('1'), pack()].entries()) {
     const { item } = await api(manage, admin, { module: 'workshop', name: `无效${i}`, content });
     await api(`${market}/${item.id}/collect`, other, { free: true, expectedPrice: 1, ifUpdatedAt: item.updatedAt }, 400);
   }
@@ -219,10 +220,11 @@ test('workshop edits require the original owner, identity and version; admin edi
   assert.notEqual(updated.updatedAt, item.updatedAt);
   await api(market, owner, edit, 409);
   assert.equal((await api(`${market}?tag=记忆&quality=史诗`, owner)).total, 1);
-  await api(manage, admin, { ...updated, content: pack(['OldTag', 'OLDTAG'], '稀有') });
+  await api(manage, admin, { ...updated, content: pack(['OldTag', 'OLDTAG'], '稀有') }, 400);
+  await api(manage, admin, { ...updated, content: pack(['情趣用品'], '稀有') });
   await api(market, owner, { ...updated, ifUpdatedAt: updated.updatedAt }, 409);
   assert.equal((await api(`${market}?tag=记忆`, owner)).total, 0);
-  assert.equal((await api(`${market}?tag=oldtag&q=LDT&quality=稀有`, owner)).total, 1);
+  assert.equal((await api(`${market}?tag=情趣用品&q=用品&quality=稀有`, owner)).total, 1);
   const main = (await api(manage, admin, { module: 'worldbook', name: '主书', uid: 'one', worldbookName: 'book' })).item;
   await api(market, owner, { name: main.name }, 409);
   await api(market, admin, { ...main, ifUpdatedAt: main.updatedAt }, 404);
@@ -234,7 +236,7 @@ test('workshop edits require the original owner, identity and version; admin edi
   assert.equal(legacy.tagFilter, undefined);
   await api(`${market}/${item.id}`, owner, undefined, 200, 'DELETE');
   await api(market, owner, edit, 404);
-  assert.equal((await api(`${market}?tag=oldtag`, owner)).total, 0);
+  assert.equal((await api(`${market}?tag=情趣用品`, owner)).total, 0);
   const oldUpload = { name: '旧格式', content: 'plain' };
   const old = await api(market, owner, oldUpload, 201);
   assert.equal((await api(market, owner, { ...oldUpload, content: 'changed' }, 201)).item.id, old.item.id);

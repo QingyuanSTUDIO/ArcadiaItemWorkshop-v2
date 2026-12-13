@@ -10,6 +10,8 @@ import { startLocalApi } from './local-api.mjs';
 const directory = process.env.XPL_NETWORK_DIR || fileURLToPath(new URL('../../../XPL_Statusbar/src/network/', import.meta.url));
 const source = name => readFile(path.join(directory, name), 'utf8');
 const [entries, drafts] = await Promise.all([source('entries.mjs'), source('drafts.js')]);
+const vocabularySeed = JSON.parse(await source('../../workshop-vocabulary.json'));
+assert.deepEqual(vocabularySeed, JSON.parse(await readFile(new URL('../src/workshop-vocabulary.json', import.meta.url), 'utf8')));
 
 // drafts.js is a shared-scope script. Supply the surrounding editor helpers
 // in memory, without starting a browser, a tavern session or an AI client.
@@ -20,16 +22,16 @@ const editor = runInNewContext(`
   const qualityOf = value => value || '普通';
   const splitEffects = value => value.split(/[;；\\r\\n]+/).map(s => s.trim()).filter(Boolean);
   const networkId = () => 'local.echo';
-  ${entries.replace(/^export (?=function )/gm, '')}
+  ${entries.replace(/^import vocabularySeed .*;$/m, '').replace(/^export (?=function )/gm, '')}
   ${drafts}
   ({ createStudioDraft, compileStudioDraft, readNetworkProduct, networkBookEntry, decodeNetworkEntry, workshopCategory });
-`, { structuredClone }, { filename: 'XPL network editor', timeout: 3000 });
+`, { structuredClone, vocabularySeed }, { filename: 'XPL network editor', timeout: 3000 });
 
 const archive = '/api/archive';
 const market = '/api/worldbook/workshop';
 const catalog = '/api/default-items';
 const display = { summary: '记录声音', author_note: '留给旅人', cover: '回音石.png' };
-const info = { item_name: '回音石', item_type: '道具', unit: '枚', effect: '录音\n回放',
+const info = { item_name: '回音石', category: '道具', item_type: '特殊道具', unit: '枚', effect: '录音\n回放',
   world: '浮岛', tags: '魔法，记忆', point_price: '7', redeem_price: '2', ...display };
 
 function checkBook(pack, expected) {

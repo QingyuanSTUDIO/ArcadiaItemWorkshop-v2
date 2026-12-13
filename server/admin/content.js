@@ -6,7 +6,8 @@ const counts = {downloadCount:'下载',likeCount:'点赞',reportCount:'举报'};
 const opts = (pairs,key) => pairs.map(([v,t]) => `<option value="${esc(v)}" ${key === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const route = id => 'admin/worldbook/' + encodeURIComponent(id);
 
-export function mount() {
+export function mount(_me, page) {
+  if (page === 'vocabulary') return mountVocabulary();
   const query = new URLSearchParams(location.search).get('module');
   let section = Object.hasOwn(sections, query) ? query : 'worldbook';
   let items = [], selected = null, dirty = false, saving = false, generation = 0;
@@ -134,4 +135,136 @@ export function mount() {
   $('add').onclick = async () => { if (await canLeave()) edit({}); };
   $('query').oninput = $('books').onchange = renderList;
   return () => load();
+}
+
+// The API returns each immutable workshop-vocabulary.json list followed by its additions.
+const vocabularyKinds = {
+  type:{ key:'types', label:'物品类型', icon:'Boxes', base:{道具:10, 装备:13, 饰品:11, 武器:5, 消耗品:8, 材料:9, 纪念品:7, 改造:6, 纹身:6, 生物:6, 特殊:8} },
+  tag:{ key:'tagGroups', label:'标签', icon:'Tags', base:{物品:13, 用途:12, 特性:12, 题材:8} },
+};
+const additionLimit = 20;
+
+function mountVocabulary() {
+  let data, kind = 'type', group, stale = false;
+  $('tools').innerHTML = '<small id="vocabularyRevision"></small>';
+  $('view').innerHTML = `<div class="tabs" id="vocabularyTabs">${Object.entries(vocabularyKinds).map(([key, spec]) =>
+    `<button data-kind="${key}" aria-pressed="${key === kind}">${icon(spec.icon)}${spec.label}${badge(Object.keys(spec.base).length)}</button>`).join('')}</div>
+    <div class="row" id="vocabularyLegend">${badge('内置')}${badge('已追加','teal')}<small>每组最多追加 ${additionLimit} 个，追加后不可修改或删除。</small></div>
+    <div id="vocabularyGroups"></div>
+    <dialog id="vocabularyDialog" aria-labelledby="vocabularyTitle"><form id="vocabularyForm">
+      <h2 id="vocabularyTitle"></h2>
+      <div id="vocabularyCurrent" class="words"></div>
+      <label><span class="row"><span id="vocabularyLabel"></span><small id="vocabularyLength"></small></span>
+        <input id="vocabularyValue" autocomplete="off" placeholder="1 至 12 个汉字" aria-describedby="vocabularyHint vocabularyError" required autofocus></label>
+      <div class="hint" id="vocabularyHint"></div>
+      <div id="vocabularyStatus" role="status"></div><div id="vocabularyError" role="alert"></div>
+      <footer><button type="button" id="vocabularyCancel">取消</button>
+        <button type="button" id="vocabularyRefresh" hidden>${icon('RefreshCw')}刷新词库</button>
+        <button class="primary" id="vocabularySubmit">${icon('Plus')}确认追加</button></footer>
+    </form></dialog>`;
+  const dialog = $('vocabularyDialog'), form = $('vocabularyForm'), input = $('vocabularyValue');
+  const words = name => data[vocabularyKinds[kind].key][name];
+  const added = name => words(name).length - vocabularyKinds[kind].base[name];
+  const quota = name => `已追加 ${added(name)} / ${additionLimit}`;
+  const chips = name => words(name).map((value, i) => badge(value, i < vocabularyKinds[kind].base[name] ? '' : 'teal')).join('');
+
+  function render() {
+    const spec = vocabularyKinds[kind];
+    $('vocabularyRevision').textContent = `词库版本 ${data.revision}`;
+    $('vocabularyGroups').innerHTML = Object.keys(spec.base).map(name => {
+      const full = added(name) >= additionLimit;
+      return `<section class="vocabulary-group"><div class="row"><h2>${name}</h2><small>${quota(name)}</small></div>
+        <div class="words">${chips(name)}</div>
+        <button data-group="${name}" aria-label="为${name}追加${spec.label}" ${full ? 'disabled' : ''}>${full ? '已满' : icon('Plus')+'追加'}</button></section>`;
+    }).join('');
+  }
+  function accept(result) {
+    if (!Number.isSafeInteger(result?.revision) || result.revision < 0) throw Error('词库版本无效，请刷新重试');
+    for (const {key, base} of Object.values(vocabularyKinds)) {
+      for (const [name, count] of Object.entries(base)) {
+        const values = result[key]?.[name];
+        if (!Array.isArray(values) || values.length < count || !values.every(value => typeof value === 'string')) {
+          throw Error(`「${name}」词库数据不完整，请刷新重试`);
+        }
+      }
+    }
+    data = result;
+    stale = false;
+    render();
+  }
+  async function refresh() {
+    const list = $('vocabularyGroups');
+    list.inert = true;
+    try { accept(await api('workshop/vocabulary')); }
+    finally { list.inert = false; }
+  }
+  $('vocabularyTabs').onclick = e => {
+    const next = e.target.closest('[data-kind]')?.dataset.kind;
+    if (!next || next === kind) return;
+    kind = next;
+    for (const button of $('vocabularyTabs').querySelectorAll('button')) button.setAttribute('aria-pressed', String(button.dataset.kind === kind));
+    if (data) render();
+  };
+
+  function validate() {
+    const value = input.value;
+    const existing = Object.keys(vocabularyKinds[kind].base).find(name => words(name).includes(value));
+    const error = stale ? '词库版本已变化，请刷新词库后重新确认。' :
+      added(group) >= additionLimit ? '本组已达到追加上限。' :
+      value && !/^\p{Unified_Ideograph}{1,12}$/u.test(value) ? '一次只能追加一个名称，限 1 至 12 个汉字。' :
+      existing ? `「${existing}」中已有该名称。` : '';
+    $('vocabularyLength').textContent = `${[...value].length} / 12`;
+    $('vocabularyError').textContent = error;
+    $('vocabularySubmit').disabled = !value || !!error;
+    $('vocabularySubmit').hidden = stale;
+    $('vocabularyRefresh').hidden = !stale;
+    return !error && !!value;
+  }
+  function showGroup() {
+    const current = $('vocabularyCurrent');
+    current.innerHTML = chips(group);
+    $('vocabularyHint').textContent = `${quota(group)}，追加后不可修改或删除。`;
+    validate();
+    if (!dialog.open) dialog.showModal();
+    current.scrollTop = current.scrollHeight;
+  }
+  $('vocabularyGroups').onclick = e => {
+    const button = e.target.closest('[data-group]');
+    if (!button || button.disabled) return;
+    group = button.dataset.group;
+    const label = vocabularyKinds[kind].label;
+    $('vocabularyTitle').textContent = `${group} · 追加${label}`;
+    $('vocabularyLabel').textContent = `新${label}名称`;
+    $('vocabularyStatus').textContent = input.value = '';
+    showGroup();
+  };
+  input.oninput = validate;
+  $('vocabularyCancel').onclick = () => dialog.close();
+  dialog.oncancel = e => { if (form.inert) e.preventDefault(); };
+  async function run(action) {
+    if (form.inert) return;
+    form.inert = true;
+    $('vocabularyStatus').textContent = $('vocabularyError').textContent = '';
+    try { await action(); }
+    catch (e) {
+      if (e.status === 409) { stale = true; validate(); }
+      else $('vocabularyError').textContent = e.message;
+    } finally { form.inert = false; }
+  }
+  $('vocabularyRefresh').onclick = () => run(async () => {
+    await refresh();
+    showGroup();
+    $('vocabularyStatus').textContent = `已刷新至词库版本 ${data.revision}。` + ($('vocabularySubmit').disabled ? '' : '请核对后重新确认。');
+  });
+  form.onsubmit = e => {
+    e.preventDefault();
+    if (!validate()) return;
+    run(async () => {
+      const value = input.value;
+      accept(await api('admin/workshop/vocabulary', {kind, group, value, expectedRevision:data.revision}));
+      dialog.close();
+      notify(`已向「${group}」追加「${value}」`);
+    });
+  };
+  return refresh;
 }

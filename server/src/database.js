@@ -3,7 +3,8 @@ import { createChatChannel } from './chat-channel.js';
 import { createHash, randomInt } from 'node:crypto';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { parseWorkshopPackage, validateWorkshopProduct } from './workshop-vocabulary.js';
+import { parseWorkshopPackage, productCategory, validateWorkshopContent } from './workshop-vocabulary.js';
+import { createWorkshopVocabularyStore, installWorkshopVocabulary } from './workshop-vocabulary-store.js';
 import { createWorkshop, entryTimestamp, installWorkshopInteractions } from './workshop.js';
 import { createCreatorStore, equippedTitle, installCreatorTitles } from './creator.js';
 import { createPointStore, MAX_POINTS } from './points.js';
@@ -14,8 +15,9 @@ function installWorkshopFacets(db) {
   // Only migration and writes parse content. The list/count queries use ordinary SQLite indexes.
   db.table('extract_workshop_facets', {
     columns: ['kind', 'value'],
-    *rows(content) {
+    *rows(content, category) {
       const pack = parseWorkshopPackage(content);
+      yield ['productCategory', productCategory(pack?.meta?.category, category)];
       if (!pack) return;
       if (typeof pack.item?.quality === 'string') yield ['quality', pack.item.quality];
       if (!Array.isArray(pack.meta?.tags)) return;
@@ -27,18 +29,20 @@ function installWorkshopFacets(db) {
     },
   });
   db.transaction(() => {
-    if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='workshop_facets'`).get()) return;
     db.exec(`
-      CREATE TABLE workshop_facets (
+      CREATE TABLE IF NOT EXISTS workshop_facets (
         entry_id TEXT NOT NULL REFERENCES worldbook_entries(id) ON DELETE CASCADE,
         kind TEXT NOT NULL,
         value TEXT NOT NULL,
         PRIMARY KEY(entry_id, kind, value)
       ) WITHOUT ROWID;
-      INSERT INTO workshop_facets(entry_id, kind, value)
-        SELECT e.id, t.kind, t.value FROM worldbook_entries e CROSS JOIN extract_workshop_facets(e.content) t
-        WHERE e.module = 'workshop';
-      CREATE INDEX idx_workshop_facet ON workshop_facets(kind, value, entry_id);
+      CREATE INDEX IF NOT EXISTS idx_workshop_facet ON workshop_facets(kind, value, entry_id);
+      -- Pre-2.15 databases already have tag and quality facets, but no product category.
+      INSERT OR IGNORE INTO workshop_facets(entry_id, kind, value)
+        SELECT e.id, t.kind, t.value FROM worldbook_entries e CROSS JOIN extract_workshop_facets(e.content, e.category) t
+        WHERE e.module = 'workshop' AND NOT EXISTS (
+          SELECT 1 FROM workshop_facets f WHERE f.entry_id = e.id AND f.kind = 'productCategory'
+        );
     `);
   }).immediate();
 
@@ -46,12 +50,12 @@ function installWorkshopFacets(db) {
   db.exec(`
     CREATE TEMP TRIGGER workshop_facet_insert AFTER INSERT ON main.worldbook_entries
     WHEN NEW.module = 'workshop' BEGIN
-      INSERT INTO workshop_facets SELECT NEW.id, kind, value FROM extract_workshop_facets(NEW.content);
+      INSERT INTO workshop_facets SELECT NEW.id, kind, value FROM extract_workshop_facets(NEW.content, NEW.category);
     END;
-    CREATE TEMP TRIGGER workshop_facet_update AFTER UPDATE OF content, module ON main.worldbook_entries
-    WHEN OLD.module <> NEW.module OR OLD.content <> NEW.content BEGIN
+    CREATE TEMP TRIGGER workshop_facet_update AFTER UPDATE OF content, module, category ON main.worldbook_entries
+    WHEN OLD.module IS NOT NEW.module OR OLD.content IS NOT NEW.content OR OLD.category IS NOT NEW.category BEGIN
       DELETE FROM workshop_facets WHERE entry_id = OLD.id;
-      INSERT INTO workshop_facets SELECT NEW.id, kind, value FROM extract_workshop_facets(NEW.content)
+      INSERT INTO workshop_facets SELECT NEW.id, kind, value FROM extract_workshop_facets(NEW.content, NEW.category)
         WHERE NEW.module = 'workshop';
     END;
   `);
@@ -66,7 +70,7 @@ const worldbookOrders = new Map([
   ['likes_asc', 'e.like_count ASC, e.created_at ASC, e.id ASC'],
 ]);
 
-function worldbookQuery({ module, worldbookName, category, authorId, author, query, tags = [], match, quality, sort, includeReview }) {
+function worldbookQuery({ module, worldbookName, category, productCategory, authorId, author, query, tags = [], match, quality, sort, includeReview }) {
   const params = { module: module === 'review' ? 'workshop' : module };
   const conditions = ['e.module = @module'];
   if (includeReview) conditions.push(`e.moderation_status IN ('published', 'review')`);
@@ -76,6 +80,10 @@ function worldbookQuery({ module, worldbookName, category, authorId, author, que
   }
   if (worldbookName) { conditions.push('e.worldbook_name = @worldbookName'); params.worldbookName = worldbookName; }
   if (category) { conditions.push('e.category = @category'); params.category = category; }
+  if (params.module === 'workshop' && productCategory) {
+    conditions.push(`e.id IN (SELECT entry_id FROM workshop_facets WHERE kind = 'productCategory' AND value = @productCategory)`);
+    params.productCategory = productCategory;
+  }
   if (authorId) { conditions.push('e.author_id = @authorId'); params.authorId = authorId; }
   if (author) { conditions.push('u.username = @author COLLATE NOCASE'); params.author = author; }
   if (tags.length) {
@@ -239,6 +247,7 @@ export function openDatabase(filename) {
     CREATE INDEX IF NOT EXISTS idx_worldbook_downloads ON worldbook_entries(module, moderation_status, download_count, created_at, id);
     CREATE INDEX IF NOT EXISTS idx_worldbook_likes ON worldbook_entries(module, moderation_status, like_count, created_at, id);
   `);
+  installWorkshopVocabulary(db);
   installWorkshopFacets(db);
   installWorkshopInteractions(db);
   installAccountData(db);
@@ -274,9 +283,10 @@ export function createRepository(db, reportLimit = 5) {
     createdAt: row.created_at, updatedAt: row.updated_at,
   });
   const points = createPointStore(db);
-  const workshop = createWorkshop(db, entryRow, points);
+  const vocabulary = createWorkshopVocabularyStore(db);
+  const workshop = createWorkshop(db, entryRow, points, vocabulary.read);
   const archive = createArchiveStore(db, workshop);
-  const defaultItems = createDefaultItemStore(db);
+  const defaultItems = createDefaultItemStore(db, vocabulary.read);
   const creators = createCreatorStore(db);
   const terminalFor = id => String(createHash('sha256').update(id).digest().readUInt32BE() % 1000000).padStart(6, '0');
   const chatSelect = `SELECT m.*, u.username, u.chat_active_at, u.role AS author_role, u.chat_muted_until
@@ -396,7 +406,7 @@ export function createRepository(db, reportLimit = 5) {
       return result.changes ? getUserById.get(id) : null;
     },
     saveAdminEntry(entry) {
-      if (entry.module === 'workshop') validateWorkshopProduct(entry.content);
+      if (entry.module === 'workshop') validateWorkshopContent(entry.content, vocabulary.read());
       const other = db.prepare(`SELECT id FROM worldbook_entries WHERE module=@module
         AND worldbook_name=@worldbookName AND uid=@uid AND id<>@id`).get(entry);
       if (other) return null;
@@ -409,6 +419,7 @@ export function createRepository(db, reportLimit = 5) {
         LEFT JOIN users u ON u.id=e.author_id WHERE e.id=?`).get(entry.id));
     },
     upsertWorldbookEntry(entry) {
+      if (entry.module === 'workshop') validateWorkshopContent(entry.content, vocabulary.read());
       db.prepare(`INSERT INTO worldbook_entries (id,module,worldbook_name,uid,name,content,category,strategy_json,position_json,enabled,author_id,created_at,updated_at)
         VALUES (@id,@module,@worldbookName,@uid,@name,@content,@category,@strategyJson,@positionJson,@enabled,@authorId,@createdAt,@updatedAt)
         ON CONFLICT(module,worldbook_name,uid) DO UPDATE SET name=excluded.name,content=excluded.content,category=excluded.category,strategy_json=excluded.strategy_json,position_json=excluded.position_json,enabled=excluded.enabled,author_id=COALESCE(excluded.author_id,worldbook_entries.author_id),updated_at=excluded.updated_at`).run(entry);
@@ -439,6 +450,8 @@ export function createRepository(db, reportLimit = 5) {
     pageArchive: archive.page,
     pageDefaultItems: defaultItems.page,
     publishDefaultItem: defaultItems.publish,
+    getWorkshopVocabulary: vocabulary.read,
+    appendWorkshopVocabulary: vocabulary.append,
     collectWorkshopEntry: workshop.collect,
     saveWorkshopEntry: workshop.save,
     incrementWorldbookDownload: workshop.download,
@@ -523,7 +536,7 @@ export function createRepository(db, reportLimit = 5) {
       const module = targetModule === 'review' ? 'workshop' : targetModule;
       const moderationStatus = targetModule === 'review' ? 'review' : 'published';
       if (!['worldbook', 'workshop'].includes(module)) return { kind: 'invalid' };
-      if (targetModule === 'workshop') validateWorkshopProduct(source.content);
+      if (targetModule === 'workshop') validateWorkshopContent(source.content, vocabulary.read());
       const targetByName = db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND name = ? LIMIT 1').get(module, source.name);
       const target = targetByName || db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND worldbook_name = ? AND uid = ? LIMIT 1').get(module, source.worldbook_name, source.uid);
       if (target && target.author_id !== source.author_id) return { kind: 'conflict' };

@@ -19,7 +19,7 @@ function product(id = 'item.a-1', name = '回音石', revision = 1) {
     format: 'arcadia-item', version: 2,
     meta: { id, revision, author: account.username, world: '浮岛', category: '道具', tags: ['魔法', '记忆'],
       point_price: 0, redeem_price: 12 },
-    item: { item_name: name, item_type: '道具', quantity: 2, unit: '枚', quality: '非凡', effect: ['回放声音'] },
+    item: { item_name: name, item_type: '工具', quantity: 2, unit: '枚', quality: '非凡', effect: ['回放声音'] },
     lore: { keywords: ['回音'], usage: '握在手心' }, display: { summary: '记录沿途的声音' },
   };
 }
@@ -174,7 +174,7 @@ test('default publication accepts only bounded v2 data, fixed vocabulary and pla
   assert.deepEqual(await api(route, reader), empty);
   const valid = product('x'.repeat(96), '𠀋'.repeat(20));
   Object.assign(valid.meta, { category: '饰品', tags: WORKSHOP_TAGS.slice(0, 20), redeem_price: 999_999_999 });
-  Object.assign(valid.item, { slot: '手腕', quantity: 1, effect: Array(12).fill('光'.repeat(220)) });
+  Object.assign(valid.item, { item_type: '手镯', slot: '手腕', quantity: 1, effect: Array(12).fill('光'.repeat(220)) });
   const { author, ...meta } = valid.meta;
   assert.deepEqual(await api(route, admin, publish({ ...valid, meta })), { item: valid, version: 1 });
 });
@@ -194,9 +194,14 @@ function seedLegacy(db) {
     .run(account.username, createHash('sha256').update(account.password).digest('hex'));
 }
 
-test('multiline catalog, archive and collected product survive closing and reopening a temporary database', async t => {
+test('vocabulary, multiline catalog, archive and collected product survive reopening a temporary database', async t => {
   const { api, admin, reader, user, filename, stop } = await start(t, seedLegacy);
+  const append = '/api/admin/workshop/vocabulary';
+  await api(append, admin, { kind: 'type', group: '道具', value: '留声器', expectedRevision: 1 });
+  const vocabulary = await api(append, admin, { kind: 'tag', group: '用途', value: '留声', expectedRevision: 2 });
   const pack = product('reopen.echo');
+  pack.item.item_type = '留声器';
+  pack.meta.tags.push('留声');
   const { id } = pack.meta;
   pack.lore = { keywords: ['回声', '山谷'], mechanism_usage: '录音\n' + '声'.repeat(1847),
     scenarios: '森林\n草地', safety_override: '限制\n条件', ai_directive: '场景一\n场景二' };
@@ -214,6 +219,8 @@ test('multiline catalog, archive and collected product survive closing and reope
   try {
     const repo = createRepository(db);
     const page = kind => repo.pageArchive(user.id, kind, 0, 50).items;
+    assert.deepEqual(repo.getWorkshopVocabulary(), vocabulary);
+    assert.equal(repo.pageWorldbookEntries({ module: 'workshop', productCategory: '道具', tags: ['留声'] }).total, 1);
     assert.deepEqual(repo.pageDefaultItems().items, [pack]);
     assert.deepEqual(page('private'), [personal]);
     assert.deepEqual(page('draft'), [savedDraft]);
