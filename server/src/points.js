@@ -1,10 +1,14 @@
 export const MAX_POINTS = 999_999_999;
 
-export function createPointStore(db) {
+export function createPointStore(db, readRedeemPrice) {
   const balance = db.prepare('SELECT points FROM users WHERE id = ?');
   const debit = db.prepare(`UPDATE users SET points = points - @price
     WHERE id = @userId AND points >= @price RETURNING points`);
-  const operation = db.prepare('SELECT price, refunded FROM point_redemptions WHERE user_id = ? AND operation_id = ?');
+  const operation = db.prepare(`SELECT price, refunded, default_item_id AS defaultItemId, offer_id AS offerId
+    FROM point_redemptions LEFT JOIN point_redemption_sources USING (user_id, operation_id)
+    WHERE user_id = ? AND operation_id = ?`);
+  const saveSource = db.prepare(`INSERT INTO point_redemption_sources(user_id, operation_id, default_item_id, offer_id)
+    VALUES (?, ?, ?, ?)`);
   const ledgerInsert = db.prepare(`INSERT INTO point_ledger(user_id, kind, amount, balance, label, reference_id, created_at)
     VALUES (@userId, @kind, @amount, @balance, @label, @referenceId, @createdAt)`);
   const appendLedger = (userId, kind, amount, current, label = '', referenceId = '') => ledgerInsert.run({
@@ -33,12 +37,21 @@ export function createPointStore(db) {
     return current;
   });
 
-  const redeem = db.transaction((userId, operationId, price, label = '') => {
+  const redeem = db.transaction((userId, operationId, price, label = '', { defaultItemId = null, offerId = null } = {}) => {
+    // An already committed operation must remain retryable after a price change or delisting.
     const previous = operation.get(userId, operationId);
-    if (previous) return previous.price === price ? balance.get(userId) : { kind: 'conflict' };
+    if (previous) {
+      const same = previous.price === price && previous.defaultItemId === defaultItemId && previous.offerId === offerId;
+      return same ? balance.get(userId) : { kind: 'conflict' };
+    }
+    const bound = defaultItemId !== null || offerId !== null;
+    if (bound && (price > MAX_POINTS || readRedeemPrice(userId, defaultItemId, offerId) !== price)) {
+      return { kind: 'priceMismatch' };
+    }
     const result = debit.get({ userId, price });
     if (!result) return { kind: 'insufficient' };
     db.prepare('INSERT INTO point_redemptions(user_id, operation_id, price) VALUES (?, ?, ?)').run(userId, operationId, price);
+    if (bound) saveSource.run(userId, operationId, defaultItemId, offerId);
     appendLedger(userId, 'redeem', -price, result.points, label, operationId);
     return result;
   });

@@ -42,8 +42,8 @@ test('only exact pairs from the eleven categories are publishable; the outer eig
 
 test('public vocabulary is unwrapped; admin appends are validated and serialize on expectedRevision', async t => {
   const { api, admin, alice } = await startLocalApi(t);
-  assert.equal((await api('/api/health')).version, '2.15.0');
-  const initial = { revision: 1, ...seed };
+  assert.equal((await api('/api/health')).version, '2.16.0');
+  const initial = { revision: 1, ...seed, itemTypeFilter: true };
   assert.deepEqual(await api(vocabulary), initial);
   for (const token of ['', alice]) await api(append, token, type, 401);
   for (const body of [null, [], {}, { ...type, extra: 'x' }, { ...type, kind: 'category' },
@@ -91,7 +91,7 @@ test('per-group caps exclude built-ins and additions cannot leak to another data
   const snapshot = one.getWorkshopVocabulary();
   snapshot.types.道具.push('外来词');
   assert.ok(!one.getWorkshopVocabulary().types.道具.includes('外来词'));
-  assert.deepEqual(two.getWorkshopVocabulary(), { revision: 1, ...seed });
+  assert.deepEqual(two.getWorkshopVocabulary(), { revision: 1, ...seed, itemTypeFilter: true });
   assert.throws(() => two.publishDefaultItem('admin', { item: product('材料', '星盘'), expectedRevision: 0 }), ValidationError);
   assert.throws(() => validateWorkshopContent(JSON.stringify(product('材料', '星盘'))), ValidationError);
   assert.equal(one.publishDefaultItem('admin', { item: product('材料', '星盘'), expectedRevision: 0 }).version, 1);
@@ -110,6 +110,7 @@ test('live extensions apply to default, private, author, admin and transfer writ
   await api(transfer, admin, { targetModule: 'workshop' }, 400);
   await api(defaults, admin, { item: pack, expectedRevision: 0 }, 400);
   await api(archive, alice, request, 400);
+  await api(`${market}?itemType=星盘`, alice, undefined, 400);
   await api(append, admin, type);
   await api(market, alice, { name: '作者', content }, 400);
   const current = await api(append, admin, tag);
@@ -120,6 +121,9 @@ test('live extensions apply to default, private, author, admin and transfer writ
   const managed = (await api(manage, admin, { module: 'workshop', name: '后台', content })).item;
   const allTags = Object.values(current.tagGroups).flat().map(value => `tag=${value}`).join('&');
   assert.equal((await api(`${market}?match=any&${allTags}`, bob)).total, 3);
+  assert.equal((await api(`${market}?itemType=星盘&tag=观星`, bob)).total, 3);
+  assert.equal((await api('/api/workshop?itemType=星盘&mine=1', alice)).total, 1);
+  await api('/api/workshop?itemType=观星', alice, undefined, 400);
   for (const invalid of [product('材料', type.value), product('道具', type.value, ['未追加'])]) {
     invalid.meta.revision = 2;
     const content = JSON.stringify(invalid);
@@ -209,4 +213,57 @@ test('productCategory is indexed before count and paging, and can intersect the 
   assert.equal((await get('productCategory=消耗品')).total, 0);
   assert.equal((await get('productCategory=改造')).items[0].id, old.id);
   assert.equal((await get('category=特殊改造')).total, 1);
+});
+
+test('itemType matches the exact package type before counting and paging public and own works', async t => {
+  const { api, admin, alice, bob } = await startLocalApi(t);
+  const alias = '/api/workshop';
+  const filters = 'itemType=工具&productCategory=道具&tag=魔法&tag=记忆&quality=普通';
+  const get = (path, query, token = alice) => api(`${path}?${query}`, token);
+  await api(`${alias}?${filters}`, '', undefined, 401);
+  for (const bad of ['工', ' 道具', '工具 ', '货币', '魔法', '道具', 'constructor', '工具%']) {
+    await api(`${market}?itemType=${encodeURIComponent(bad)}`, alice, undefined, 400);
+  }
+  function pack(itemType, tags = ['魔法', '记忆'], quality = '普通') {
+    const data = product('道具', itemType, tags);
+    data.item.quality = quality;
+    return JSON.stringify(data);
+  }
+  const tool = pack('工具'), vehicle = pack('交通工具');
+  const publish = async (user, name, content) => (await api(market, user, { name, content }, 201)).item;
+  const tools = [];
+  for (let i = 0; i < 12; i++) {
+    tools.push(await publish(alice, `甲${i}`, tool));
+    await publish(alice, `乙${i}`, vehicle);
+  }
+  await publish(alice, '单标签', pack('工具', ['记忆']));
+  await publish(alice, '其他品质', pack('工具', ['魔法', '记忆'], '稀有'));
+  await publish(alice, '工具', '工具');
+  const other = await publish(bob, '他人', tool);
+  const pending = (await api(`${manage}/${tools[0].id}/transfer`, admin, { targetModule: 'review' })).item;
+
+  for (const path of [market, alias]) {
+    for (const mine of [false, true]) {
+      const query = mine ? `${filters}&mine=1` : filters;
+      const first = await get(path, query), last = await get(path, `${query}&offset=10`);
+      assert.equal(first.total, 12);
+      assert.equal(last.total, 12);
+      assert.equal(first.items.length, 10);
+      assert.equal(last.items.length, 2);
+      const items = [...first.items, ...last.items];
+      assert.ok(items.every(row => row.content === tool));
+      const ids = new Set(items.map(row => row.id));
+      assert.deepEqual(ids, new Set([mine ? pending.id : other.id, ...tools.slice(1).map(row => row.id)]));
+    }
+    assert.equal((await get(path, `${filters}&mine=1`, bob)).total, 1);
+    assert.equal((await get(path, `${filters}&match=any`)).total, 13);
+    assert.equal((await get(path, 'itemType=工具&productCategory=装备')).total, 0);
+    assert.equal((await get(path, 'itemType=交通工具')).total, 12);
+    assert.equal((await get(path, 'itemType=')).total, 27);
+  }
+  await api(market, alice, { ...tools[1], ifUpdatedAt: tools[1].updatedAt, content: vehicle }, 201);
+  assert.equal((await get(alias, filters)).total, 11);
+  assert.equal((await get(market, 'itemType=交通工具')).total, 13);
+  await api(manage, admin, { ...tools[2], content: '已转为纯文本' });
+  assert.equal((await get(market, `${filters}&mine=1`)).total, 10);
 });

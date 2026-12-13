@@ -120,6 +120,41 @@ test('failed collection rolls back the debit, snapshot, download and collector t
   assert.equal(repo.getWorldbookEntry('collect').downloadCount, 1);
 });
 
+test('2.15 facet upgrade parses each workshop row once, including untyped rows, and leaves old content intact', t => {
+  const root = realpathSync(tmpdir());
+  const dir = mkdtempSync(path.join(root, 'arcadia-types-'));
+  const filename = path.join(dir, 'test.sqlite');
+  let db = openDatabase(filename);
+  t.after(() => {
+    if (db.open) db.close();
+    assert.equal(path.dirname(realpathSync(dir)), root);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const typed = JSON.stringify({ format: 'arcadia-item', version: 2, meta: { category: '综合商品', tags: ['记忆'] },
+    item: { item_type: '工具', quality: '普通' } });
+  const records = [typed, content([], '普通'), '旧文本', typed.replace('工具', ' 工具 ')];
+  const insert = db.prepare(`INSERT INTO worldbook_entries(id, module, worldbook_name, uid, name, content, created_at, updated_at)
+    VALUES (@id, 'workshop', '', @id, @id, @content, 't', 't')`);
+  records.forEach((content, i) => insert.run({ id: String(i), content }));
+  // Model a 2.15 catalog that has all product categories, tags and qualities but no itemType migration yet.
+  db.exec("DELETE FROM workshop_facets WHERE kind = 'itemType'; DELETE FROM workshop_facet_migrations");
+  assert.equal(db.prepare("SELECT COUNT(*) FROM workshop_facets WHERE kind = 'productCategory'").pluck().get(), records.length);
+  db.close();
+
+  const parse = t.mock.method(JSON, 'parse');
+  for (let i = 0; i < 2; i++) {
+    db = openDatabase(filename);
+    const repo = createRepository(db);
+    const page = repo.pageWorldbookEntries({ module: 'workshop', itemType: '工具', productCategory: '道具', quality: '普通' });
+    assert.equal(page.total, 1);
+    assert.equal(page.items[0].content, typed);
+    assert.equal(repo.pageWorldbookEntries({ module: 'workshop', itemType: '工具', tags: ['记忆'] }).total, 1);
+    assert.deepEqual(db.prepare('SELECT content FROM worldbook_entries ORDER BY id').pluck().all(), records);
+    for (const text of records) assert.equal(parse.mock.calls.filter(call => call.arguments[0] === text).length, 1);
+    db.close();
+  }
+});
+
 test('legacy SQLite migrates once, preserving reactions, literal tags, messages, equipped and earned titles on reopen', t => {
   const root = realpathSync(tmpdir());
   const dir = mkdtempSync(path.join(root, 'arcadia-workshop-'));
@@ -168,7 +203,7 @@ test('legacy SQLite migrates once, preserving reactions, literal tags, messages,
   repo.deleteWorldbookEntry('snapshot');
   assert.deepEqual(repo.redeemPoints('b', operationId, 2), { points: 4 });
   // Simulate the 2.14 schema where workshop_facets exists but contains only tags and quality.
-  db.exec("DELETE FROM workshop_facets WHERE kind = 'productCategory'");
+  db.exec("DELETE FROM workshop_facets WHERE kind = 'productCategory'; DELETE FROM workshop_facet_migrations");
   db.close();
   db = openDatabase(filename);
   repo = createRepository(db);

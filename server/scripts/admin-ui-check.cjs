@@ -58,7 +58,7 @@ async function check() {
     await page.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
     const click = s => page.locator(s).first().click();
     const wait = s => page.locator(s).first().waitFor();
-    const shot = async (name, focus) => {
+    const shot = async (name, focus, action) => {
       if (focus) await page.locator('#notice').waitFor({state:'hidden'});
       for (const width of [1440,1024,926,861,768,320,390]) {
         await page.setViewportSize({width,height:width<700?844:900});
@@ -71,20 +71,27 @@ async function check() {
         const layout = await page.evaluate(() => ({
           width:document.documentElement.scrollWidth,
           icons:[...document.querySelectorAll('svg.ico')].filter(el=>el.getClientRects().length>0).some(el=>el.getBBox().width>0),
-          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.15'),
-          fits:[...document.querySelectorAll('.brand, #nav, #nav a, dialog[open], .words')].every(el=>el.scrollWidth <= el.clientWidth+1),
+          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.16'),
+          fits:[...document.querySelectorAll('.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button, #defaultDetail, .resident-form footer')].every(el=>el.scrollWidth <= el.clientWidth+1),
         }));
         assert.ok(layout.width<=width+1,`${name} ${width}: ${layout.width}`);
         assert.ok(layout.version && layout.icons,`${name} ${width}: version or icons missing`);
-        assert.ok(layout.fits,`${name} ${width}: clipped navigation, dialog or vocabulary`);
+        assert.ok(layout.fits,`${name} ${width}: clipped navigation, dialog or content`);
+        if (name === 'resident' || name === 'resident-new') {
+          const fits = await page.locator('#save').evaluate(el => {
+            const {top,bottom} = el.getBoundingClientRect();
+            return top >= 0 && bottom <= (innerWidth <= 740 ? document.querySelector('#nav').getBoundingClientRect().top : innerHeight);
+          });
+          assert.ok(fits, `${name} ${width}: save action not visible`);
+        }
         if (focus && width < 700) {
-          const visible = await page.locator(focus === '#chatTabs' ? '#saveAnnouncement' : '#runCleanup').evaluate(el => {
+          const visible = await page.locator(action || (focus === '#chatTabs' ? '#saveAnnouncement' : '#runCleanup')).evaluate(el => {
             const {top,bottom} = el.getBoundingClientRect();
             return top >= 0 && bottom <= document.querySelector('#nav').getBoundingClientRect().top;
           });
           assert.ok(visible, `${name} ${width}: actions behind navigation`);
         }
-        if (width===1440 || width===390) await page.screenshot({path:join(output,`${name}-${width}.png`)});
+        if ((width===1440 && focus !== '#defaultDetail') || width===390) await page.screenshot({path:join(output,`${name}-${width}.png`)});
       }
       await page.setViewportSize({width:1440,height:900});
       if (focus) await page.evaluate(() => scrollTo(0,0));
@@ -120,17 +127,20 @@ async function check() {
     await click('#add'); await page.fill('#name','重复编号'); await page.fill('#wb','阿卡狄亚'); await page.fill('#uid','new-uid'); await click('#save');
     await wait('#entryError:not(:empty)'); assert.match(await page.innerText('#entryError'),/UID/);
     await click('#cancel'); await click('#yes');
-    await checkVocabulary(page, click, wait, shot, base, (path, body) => post(path,body,admin.token));
+    const asAdmin = (path, body) => post(path,body,admin.token);
+    await checkResidents(page, click, wait, shot, base, asAdmin);
+    await checkDefaults(page, click, wait, shot, base, asAdmin);
+    await checkVocabulary(page, click, wait, shot, base, asAdmin);
     await click('#nav a[href="/admin/chat"]');
     await wait('[data-status]'); await shot('chat');
     await click('[data-status="hidden"]'); await wait('[data-status="published"]'); await click('[data-status="published"]');
     await page.setViewportSize({width:390,height:844}); await click('#usersTab'); await wait('[data-mute]');
     await click('[data-mute]'); await page.fill('#reason','隔离测试'); await click('#muteSubmit'); await wait('[data-unmute]');
     await click('[data-unmute]'); await click('#yes'); await page.locator('[data-unmute]').waitFor({state:'hidden'});
-    await checkChatSettings(page, click, wait, shot, base, (path, body) => post(path,body,admin.token));
+    await checkChatSettings(page, click, wait, shot, base, asAdmin);
     await click('#logout'); await click('#yes'); await wait('#loginBtn');
     assert.deepEqual(errors,[]);
-    console.log('PASS admin v2.15 login, users, actions, overview, editor, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
+    console.log('PASS admin v2.16 login, users, actions, overview, editor, residents, defaults, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
   } catch(e) {
     console.error(errors,await page?.locator('[role=alert]').allTextContents());
     await page?.screenshot({path:join(output,'failure.png')}).catch(()=>{}); throw e;
@@ -138,6 +148,208 @@ async function check() {
     await browser?.close();
     if (child.exitCode===null) {const exit=once(child,'exit');child.kill();await exit;}
   }
+}
+
+async function checkResidents(page, click, wait, shot, base, post) {
+  const path = 'resident-entries', url = `${base}/api/${path}`;
+  await wait('#transfer');
+  assert.deepEqual(await page.locator('#modules button').allTextContents(), ['世界书本体','创意工坊','审核队列','常驻条目','主线道具']);
+  assert.deepEqual(await page.locator('#target option').allTextContents(), ['创意工坊','审核队列']);
+  const requests = [];
+  const listen = req => { if (req.url().startsWith(base+'/api/') && !req.url().endsWith('/auth/me')) requests.push(req); };
+  page.on('request', listen);
+  const read = async action => {
+    const [res] = await Promise.all([page.waitForResponse(url), action()]);
+    assert.equal(res.status(), 200);
+    assert.equal(res.request().method(),'GET');
+    await wait('#panel:not([inert]) .resident-form');
+    return res.json();
+  };
+  const write = async (body, status = 200) => {
+    const [res] = await Promise.all([page.waitForResponse(url), click('#save')]);
+    assert.equal(res.request().method(), 'POST');
+    assert.deepEqual(res.request().postDataJSON(), body);
+    assert.equal(res.status(),status);
+    const data = await res.json();
+    if (status === 200) await wait(`#catalogVersion:text-is("目录版本 ${data.version}")`);
+    else await wait('#entryForm:not([inert]) #entryError:not(:empty)');
+    return data;
+  };
+  const fields = ({id,name,content,enabled,order,revision}) => ({id,name,content,enabled,order,expectedRevision:revision});
+  const isolated = async () => {
+    assert.equal(await page.locator('#books, #uid, #strategy, #position, #category, #target, #transfer, #remove, #reactions, .stats').count(),0);
+    assert.doesNotMatch(await page.innerText('#panel'), /点赞|点踩|举报|删除|转移|保存到分区/);
+  };
+  const initial = await read(() => click('[data-section="resident"]'));
+  assert.equal(page.url(),base+'/admin/content?module=resident');
+  assert.deepEqual(initial.items.map(i=>i.id).sort(),['intro','slots']);
+  assert.deepEqual(await read(() => page.reload()),initial);
+  assert.equal(await page.innerText('#modules [aria-pressed="true"]'),'常驻条目');
+  assert.equal(await page.innerText('#catalogVersion'),`目录版本 ${initial.version}`);
+  assert.match(await page.textContent('#catalogHint'),/脚本种子.*手动确认.*新增.*保留本地开关/);
+  assert.match(await page.innerText('.resident-label'),/蓝灯[\s\S]*角色定义后/);
+  assert.equal(await page.locator('#entries .badge:has-text("脚本种子")').count(),2);
+  await isolated();
+  await shot('resident');
+  const [intro,slots] = ['intro','slots'].map(id=>initial.items.find(i=>i.id===id));
+  const pick = item => click(`#entries button:has-text("${item.name}")`);
+  await pick(slots);
+  assert.equal(await page.isChecked('#enabled'),slots.enabled);
+  assert.equal(await page.inputValue('#content'),slots.content);
+  await pick(intro);
+  assert.equal(await page.inputValue('#order'),String(intro.order));
+  const draft = '使用终端查阅委托，完成后可领取狄隆。\n实际持有的物品以本地记录为准。';
+  await page.fill('#content',draft);
+  for (const el of ['#reload','#add','[data-section="defaults"]','#entries button[aria-pressed="false"]']) {
+    await click(el); await click('#confirmDialog [value="cancel"]');
+    assert.equal(await page.inputValue('#content'),draft);
+  }
+  await page.setViewportSize({width:390,height:844});
+  await page.uncheck('#enabled');
+  await page.fill('#order','0');
+  const updated = await write({...fields(intro),content:draft,order:0,enabled:false});
+  assert.equal(updated.item.revision, intro.revision+1);
+  assert.equal(updated.version,initial.version+1);
+  assert.equal(await page.inputValue('#content'),draft);
+  await page.setViewportSize({width:1440,height:900});
+  await click('#add'); await isolated();
+  assert.ok(await page.isDisabled('#save'));
+  await page.fill('#name','港口通行规则');
+  await page.fill('#content','抵达港口时，请在灯塔下的登记处出示通行证。');
+  await page.locator('#notice').waitFor({state:'hidden'});
+  await page.evaluate(()=>{document.activeElement.blur(); scrollTo(0,0);});
+  await shot('resident-new');
+  for (const [key,values,valid] of [
+    ['#order',['','-1','0.5','10000'],'9999'],
+    ['#name',['   ','甲\u2028乙','{{宏','图'.repeat(81)],'𠀋'.repeat(80)],
+    ['#content',['   ','{{abc','abc}}','\t分隔','字'.repeat(6001)],'𠀋'.repeat(6000)],
+  ]) {
+    for (const v of values) {
+      await page.fill(key,v);
+      assert.ok(await page.isDisabled('#save') && await page.innerText('#entryError'),`${key} invalid ${v.slice(0,12)}`);
+    }
+    await page.fill(key,valid);
+    assert.ok(await page.isEnabled('#save'));
+  }
+  assert.equal(await page.innerText('#contentLength'),'6000 / 6000');
+  await page.fill('#name',intro.name); await page.fill('#content',draft);
+  const add = {name:intro.name,content:draft,enabled:true,order:9999,expectedRevision:0};
+  await write(add,409);
+  assert.match(await page.innerText('#entryError'),/同名/);
+  assert.equal(await page.inputValue('#content'),draft);
+  const name = '港口通行规则';
+  await page.fill('#name',name);
+  const created = await write({...add,name});
+  assert.equal(created.item.revision,1);
+  assert.equal((await read(()=>page.reload())).items.length,3);
+  await pick(created.item);
+  assert.equal(await page.locator('#entries [aria-pressed=true] .badge').count(),0);
+  const local = '旅人可凭通行证从东门进入港口。';
+  await page.fill('#content',local);
+  const other = await post(path,{...fields(created.item),order:150,content:'旅人请从西门进入港口，入港前需登记。'});
+  await write({...fields(created.item),content:local},409);
+  assert.ok(await page.isHidden('#save'));
+  assert.equal(await page.inputValue('#content'),local);
+  await page.route(url,r=>r.fulfill({status:503,json:{error:'暂时无法核对'}}),{times:1});
+  await click('#reviewResident'); await wait('#entryError:has-text("暂时无法核对")');
+  assert.equal(await page.inputValue('#content'),local);
+  await click('#reviewResident'); await wait('#residentConflict[open]');
+  assert.deepEqual(await page.locator('.compare p').allTextContents(),[local,other.item.content]);
+  await shot('resident-conflict');
+  await click('#residentConflict [value="draft"]');
+  await wait('#save:enabled');
+  assert.equal(await page.inputValue('#content'),local);
+  assert.equal(requests.filter(req=>req.method()==='POST').length,4,'conflict review must not retry the write');
+  const final = await write({...fields(created.item),content:local,expectedRevision:other.item.revision});
+  const latest = await read(()=>page.reload());
+  assert.deepEqual(latest.items.find(i=>i.id===created.item.id),final.item);
+  assert.deepEqual(latest.items.find(i=>i.id===intro.id),updated.item);
+  await isolated();
+  page.off('request',listen);
+  assert.deepEqual([...new Set(requests.map(req=>req.url()))],[url]);
+  console.log('PASS resident entries: deep link, isolation, seeds, validation, unsaved edits, mobile save, duplicate, create, 409, compare, reconfirm and reload');
+}
+
+async function checkDefaults(page, click, wait, shot, base, post) {
+  const route = 'default-items', url = `${base}/api/${route}?limit=50&offset=`;
+  const reads = [];
+  const listen = req => { if (req.url().startsWith(base+'/api/') && !req.url().endsWith('/auth/me')) reads.push(req); };
+  page.on('request',listen);
+  await click('[data-section="defaults"]');
+  await wait('.defaults #entries .empty');
+  assert.equal(page.url(),base+'/admin/content?module=defaults');
+  assert.equal(await page.innerText('#count'),'共 0 件');
+  assert.equal(await page.innerText('#catalogVersion'),'目录版本 0');
+  const publish = (id, name, category, type, quality, price, extra = {}) => post(route, {expectedRevision:0, item:{
+    format:'arcadia-item', version:2,
+    meta:{id,revision:1,world:'阿卡狄亚',category,tags:['探索','记忆'],point_price:0,redeem_price:price},
+    item:{item_name:name,item_type:type,quantity:1,unit:'枚',quality,effect:[]},
+    lore:{keywords:[]},display:{},...extra,
+  }});
+  const echo = await publish('base.echo-stone','回音石','道具','工具','非凡',12,{
+    item:{item_name:'回音石',item_type:'工具',quantity:2,unit:'枚',quality:'非凡',effect:['记录周围的声音，最长一分钟。','轻敲两次，回放最近一段录音。'],origin:'北岸的月光集市'},
+    lore:{keywords:['回音石','留声石'],mechanism_usage:'握在手心开始录音，松手停止。\n石面微微发亮时，可再次轻敲回放。',scenarios:'旅途中记录鸟鸣，归家后与朋友分享。'},
+    display:{summary:'一枚能留住声音的蓝色晶石。',author_note:'适合收集沿途的声音。'},
+  });
+  await publish('base.moon','月光船票','纪念品','信物','稀有',20);
+  await publish('base.north','北岸旅人手记','道具','书籍','普通',8);
+  await publish('base.tide','潮汐钥匙','道具','钥匙','非凡',15);
+  const newest = await post(route, {expectedRevision:1,item:{...echo.item,meta:{...echo.item.meta,revision:2}}});
+  await page.reload(); await wait('#defaultDetail');
+  assert.equal(await page.innerText('#modules [aria-pressed="true"]'),'主线道具');
+  assert.match(await page.textContent('#catalogHint'),/主线道具库.*酒馆终端.*管理员面板.*发布.*编辑/);
+  assert.equal(await page.innerText('#catalogVersion'),`目录版本 ${newest.version}`);
+  assert.equal(await page.innerText('#count'),'共 4 件');
+  assert.equal(await page.locator('#add, #books, #entryForm, #editor :is(input,textarea,select,button), #target, #remove, #save, #transfer, #reactions').count(),0);
+  assert.doesNotMatch(await page.innerText('#panel'),/点赞|点踩|举报|删除|转移|保存到分区/);
+  const detail = await page.innerText('#defaultDetail');
+  for (const value of ['回音石','道具','工具','非凡','2 枚','12 狄隆','admin','阿卡狄亚','base.echo-stone','北岸的月光集市','留声石','松手停止','记录鸟鸣','收集沿途','只读',...echo.item.item.effect]) {
+    assert.ok(detail.includes(value),`missing ${value}`);
+  }
+  assert.equal(await page.innerText('#defaultDetail dt:text-is("修订号") + dd'),'2');
+  await shot('defaults');
+  await shot('defaults-detail','#defaultDetail','#defaultDetail summary');
+  await page.setViewportSize({width:390,height:844});
+  await click('#entries button:has-text("月光船票")'); await wait('#defaultDetail h2:text-is("月光船票")');
+  for (const [term, expected] of [['纪念品','月光船票'],['书籍','北岸旅人手记'],['道具 钥匙','潮汐钥匙'],['ADMIN ECHO-STONE','回音石']]) {
+    await page.fill('#query',term);
+    assert.deepEqual(await page.locator('#entries b').allTextContents(),[expected]);
+    assert.equal(await page.innerText('#defaultDetail h2'),expected);
+  }
+  await page.fill('#query','无结果');
+  assert.equal(await page.locator('#defaultDetail').count(),0);
+  await page.fill('#query','');
+  await page.setViewportSize({width:1440,height:900});
+  // Real offset=50 and a unique type on page two. No private database access or UI writes.
+  for (let i=0;i<46;i++) await publish(`demo.${i}`,`旅行手记 ${i}`,'道具','书籍','普通',1);
+  await publish('z.last','星光邮笺','纪念品','礼物','稀有',0);
+  await Promise.all([page.waitForResponse(url+50),click('#reload')]);
+  await wait('#count:text-is("共 51 件")');
+  await page.fill('#query','纪念品 礼物');
+  assert.equal(await page.innerText('#defaultDetail h2'),'星光邮笺');
+  assert.match(await page.innerText('#defaultDetail'),/0 狄隆/);
+  // A simultaneous publication must not splice two versions or replace the last good result.
+  await page.route(url+50, async r => {
+    await publish('base.new','北岸来信','纪念品','信物','普通',5);
+    await r.continue();
+  }, {times:1});
+  await click('#reload'); await wait('#error:has-text("主线道具库已变化")');
+  assert.equal(await page.innerText('#defaultDetail h2'),'星光邮笺');
+  assert.equal(await page.inputValue('#query'),'纪念品 礼物');
+  // Exercise the bounded search fallback against real pages in this process's memory DB.
+  for (let i=46;i<495;i++) await publish(`demo.${i}`,`旅行手记 ${i}`,'道具','书籍','普通',1);
+  await click('#reload'); await wait('#count:text-is("共 501 件")');
+  assert.equal(await page.locator('#entries button').count(),50);
+  assert.match(await page.getAttribute('#query','placeholder'),/本页/);
+  assert.equal(await page.innerText('#page'),'1 / 11');
+  await click('#next'); await wait('#page:text-is("2 / 11")');
+  await click('#prev'); await wait('#page:text-is("1 / 11")');
+  page.off('request',listen);
+  assert.ok(reads.every(req=>req.method()==='GET' && [url+0,url+50].includes(req.url())));
+  await click('[data-section="worldbook"]'); await wait('#transfer');
+  assert.deepEqual(await page.locator('#target option').allTextContents(),['创意工坊','审核队列']);
+  assert.equal(await page.locator('#entries button').count(),4);
+  console.log('PASS mainline items: published HTTP catalog, read-only, details, category/type search, version change, 501-item pagination and isolation');
 }
 
 async function checkVocabulary(page, click, wait, shot, base, post) {
@@ -175,8 +387,8 @@ async function checkVocabulary(page, click, wait, shot, base, post) {
   assert.equal(initial.request().method(), 'GET');
   let current = await initial.json();
   assert.ok(Number.isSafeInteger(current.revision));
-  assert.deepEqual(current, {revision:current.revision,...builtin});
-  assert.match(await page.title(), /分类词库.*v2\.15/);
+  assert.deepEqual(current, {revision:current.revision,...builtin,itemTypeFilter:true});
+  assert.match(await page.title(), /分类词库.*v2\.16/);
   assert.equal(await page.locator('#nav [aria-current] small').textContent(), '词库');
   assert.equal(await page.locator('#add, #entryForm, #modules').count(), 0);
   await checkGroups('types', current);

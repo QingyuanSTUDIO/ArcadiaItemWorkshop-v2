@@ -8,7 +8,7 @@ for (const groups of [types, tagGroups]) {
   for (const values of Object.values(groups)) Object.freeze(values);
   Object.freeze(groups);
 }
-export const BUILTIN_VOCABULARY = Object.freeze({ revision: 1, types, tagGroups });
+export const BUILTIN_VOCABULARY = Object.freeze({ revision: 1, types, tagGroups, itemTypeFilter: true });
 export const WORKSHOP_TAGS = Object.freeze(Object.values(tagGroups).flat());
 
 export const WORKSHOP_QUALITIES = Object.freeze(['劣质', '普通', '非凡', '稀有', '史诗', '传说', '神话', '至高']);

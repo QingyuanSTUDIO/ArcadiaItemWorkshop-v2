@@ -166,6 +166,44 @@ details p {margin:10px 0 17px}
 #entryForm :is(input,textarea,select) {scroll-margin-bottom:88px}
 #entryForm .separated {margin-top:6px}
 #entryForm #changed {color:#975719}
+.catalog-hint {display:flex;align-items:flex-start;gap:9px;font-size:13px;color:#455f65;background:var(--wash);border-radius:6px;padding:12px 14px;margin:-6px 0 22px;line-height:1.65}
+.catalog-hint .ico {color:var(--accent);margin-top:2px}
+.catalog>.row:first-child {margin:3px 0 16px}
+#catalogVersion,#contentLength,.default-switch {margin-left:auto}
+:is(.resident,.defaults) #entries {max-height:calc(100dvh - 440px)}
+:is(.resident,.defaults) #entries b {overflow-wrap:anywhere}
+.resident #entries .badge {flex:none}
+#entryForm .default-switch {cursor:pointer;font-size:13px;gap:8px;padding-block:8px;margin-block:-8px}
+#entryForm.resident-form .fields {grid-template-columns:1fr minmax(90px,22%)}
+.resident-label {gap:9px;margin-bottom:7px}
+.resident-label label {font-size:13px;color:#455960}
+.resident-form textarea {min-height:160px;display:block}
+.resident-form #entryError:empty {display:none}
+.resident-form #entryError:not(:empty) {flex-basis:100%;margin:0;padding:10px 12px;border-radius:6px;background:#fff0ef}
+#entryForm.resident-form footer {flex-wrap:wrap;border:0;padding-top:16px}
+#residentConflict {width:min(700px,calc(100% - 24px))}
+.compare {display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px}
+.compare section {background:var(--wash);padding:14px;border-radius:6px}
+.compare strong {color:var(--accent);font-size:13px}
+.compare b {display:block;margin:10px 0 3px}
+.compare p {max-height:32dvh;white-space:pre-wrap;overflow:auto;color:var(--ink);margin:10px 0 0}
+#defaultDetail h2 {font-size:19px}
+#defaultDetail .hint {margin-top:8px;line-height:1.7}
+.product-facts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:17px;padding-block:20px;margin-top:16px;border-block:1px solid var(--line)}
+#defaultDetail dt {font-size:13px}
+#defaultDetail dd {text-align:left;margin-top:4px;font-weight:550}
+.product-tags {margin-top:18px;gap:6px}
+.product-tags .badge {white-space:normal}
+#defaultDetail h3 {font-size:15px;margin:20px 0 7px}
+#defaultDetail ul {padding-left:19px;margin:0;line-height:1.9}
+#defaultDetail li::marker {color:var(--accent)}
+#defaultDetail details {border-top:1px solid var(--line);margin-top:18px}
+#defaultDetail summary {color:var(--ink);font-size:15px;padding:14px 0}
+.product-copy {display:grid;gap:12px;font-size:14px;color:var(--ink)}
+#defaultDetail>.product-copy {margin-top:16px}
+.product-copy div {display:grid;grid-template-columns:90px 1fr;gap:8px}
+.product-copy dt {line-height:1.85}
+#defaultDetail .product-copy dd {white-space:pre-wrap;line-height:1.75;font-weight:400;margin:0}
 #vocabularyTabs {margin-bottom:16px}
 #vocabularyTabs [aria-pressed=true] .badge {background:var(--soft);color:var(--accent)}
 #vocabularyLegend {gap:7px;margin-bottom:16px}
@@ -225,10 +263,10 @@ article:first-child {border-top:1px solid var(--line)}
 .chat-counts dd {font-size:23px;line-height:1.35;font-weight:650;text-align:left;margin-top:4px}
 #publishedCount {color:var(--accent)}
 .chat-switch {cursor:pointer;color:var(--muted);font-size:13px;padding:8px 0;margin-block:-8px}
-#cleanupEnabled {appearance:none;width:40px;height:23px;padding:3px;border-radius:12px;border:0;background:#82959b}
-#cleanupEnabled::before {content:'';display:block;width:17px;height:17px;background:white;border-radius:50%}
-#cleanupEnabled:checked {background:var(--accent)}
-#cleanupEnabled:checked::before {transform:translateX(17px)}
+:is(#cleanupEnabled,.default-switch input) {appearance:none;width:40px;height:23px;padding:3px;border-radius:12px;border:0;background:#82959b}
+:is(#cleanupEnabled,.default-switch input)::before {content:'';display:block;width:17px;height:17px;background:white;border-radius:50%}
+:is(#cleanupEnabled,.default-switch input):checked {background:var(--accent)}
+:is(#cleanupEnabled,.default-switch input):checked::before {transform:translateX(17px)}
 #cleanupChanged {color:#975719}
 #cleanupStatus {padding:11px 14px;border-radius:6px;background:var(--wash)}
 @media(max-width:925px) {
@@ -274,6 +312,7 @@ article:first-child {border-top:1px solid var(--line)}
   .catalog {padding-right:13px}
 }
 @media(max-width:860px) {
+  .product-facts {grid-template-columns:1fr 1fr}
   .metrics {grid-template-columns:1fr 1fr;row-gap:24px}
   .metrics a:nth-child(odd) {border:none;padding-left:0}
   .metrics a {gap:14px;padding:0 0 0 24px}
@@ -323,6 +362,22 @@ article:first-child {border-top:1px solid var(--line)}
   #entries {min-height:0;max-height:195px}
   #entries .empty {min-height:85px}
   #entries button {padding-block:8px}
+  .catalog-hint {padding:9px 10px;gap:7px;margin-bottom:15px}
+  .catalog-hint span span {display:block}
+  .catalog>.row:first-child {margin:0 0 9px}
+  :is(.resident,.defaults) #entries {max-height:138px}
+  .resident .catalog,.defaults .catalog {padding-bottom:8px}
+  .resident,.defaults {gap:16px}
+  #entryForm.resident-form>.row:first-child {margin-bottom:13px;gap:7px}
+  #entryForm.resident-form .fields {grid-template-columns:1fr 84px;margin-bottom:12px}
+  .resident-label {gap:6px}
+  .resident-label small {font-size:12px}
+  .resident-form :is(input:not([type=checkbox]),textarea),.defaults input {font-size:16px}
+  .resident-form textarea {height:230px}
+  #entryForm.resident-form footer {padding:10px 0 12px;border-top:1px solid var(--line)}
+  .resident-form button {min-height:43px}
+  .product-facts {padding-block:14px;gap:12px 20px}
+  .product-copy div {grid-template-columns:72px 1fr}
   .fields {gap:12px}
   .chart text {font-size:18px}
   .actions {grid-column:1/-1;justify-content:flex-end}
@@ -340,6 +395,15 @@ article:first-child {border-top:1px solid var(--line)}
   #vocabularyForm button {min-height:44px}
 }
 @media(max-width:450px) {
+  #modules {justify-content:space-between;gap:5px;overflow-x:auto;scrollbar-width:none}
+  #modules button {padding-inline:0;white-space:nowrap;flex:none;margin-bottom:0}
+  #residentConflict {padding:16px}
+  .compare {grid-template-columns:1fr;gap:9px}
+  .compare section {padding:10px}
+  .compare b {margin-top:5px}
+  .compare p {max-height:17dvh}
+  #residentConflict footer {gap:6px}
+  #residentConflict button {padding:8px 10px;min-height:42px}
   #identity span:not(.avatar) {display:none}
   .directory .person {gap:7px}
   #person>.row:first-child {gap:7px}
@@ -353,6 +417,11 @@ article:first-child {border-top:1px solid var(--line)}
 }
 @media(max-width:365px) {
   :root {--gutter:13px}
+  #modules button {font-size:13px}
+  .resident-form h2 {font-size:15px}
+  .resident-label {gap:4px}
+  .resident-label .badge {padding-inline:5px}
+  #residentConflict button {font-size:13px}
   #identity {display:none}
   .directory td:nth-child(4) {max-width:90px}
   .metrics .metric-icon {display:none}

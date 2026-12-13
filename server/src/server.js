@@ -92,14 +92,19 @@ function worldbookPage(params, module, userId) {
   if (productCategory && !Object.hasOwn(BUILTIN_VOCABULARY.types, productCategory)) {
     throw new ValidationError('productCategory 不是允许的商品分类');
   }
+  const itemType = workshop ? params.get('itemType') : null;
   const tags = workshop ? [...new Set(params.getAll('tag').map(tag => tag.trim().toLowerCase()).filter(Boolean))] : [];
-  if (tags.length > WORKSHOP_TAGS.length) {
-    const limit = Object.values(repository.getWorkshopVocabulary().tagGroups).flat().length;
+  if (itemType || tags.length > WORKSHOP_TAGS.length) {
+    const vocabulary = repository.getWorkshopVocabulary();
+    if (itemType && !Object.values(vocabulary.types).some(types => types.includes(itemType))) {
+      throw new ValidationError('itemType 不是当前词库中的物品类型');
+    }
+    const limit = Object.values(vocabulary.tagGroups).flat().length;
     if (tags.length > limit) throw new ValidationError(`最多筛选 ${limit} 个标签`);
   }
   const requestedLimit = Number(params.get('limit'));
   const page = repository.pageWorldbookEntries({
-    module, viewerId: userId, worldbookName: params.get('worldbook'), category: params.get('category'), productCategory,
+    module, viewerId: userId, worldbookName: params.get('worldbook'), category: params.get('category'), productCategory, itemType,
     query: (params.get('q') || '').trim().slice(0, 100), sort: params.get('sort'),
     authorId: mine ? userId : params.get('authorId'), author: params.get('author')?.trim(), includeReview: mine,
     tags, match: params.get('match'), quality: workshop ? params.get('quality')?.trim() : '',
@@ -389,7 +394,18 @@ async function handle(req, res, direct = false) {
       }
       const operationId = body.operationId.toLowerCase();
       const redeem = url.pathname === '/api/auth/redeem';
-      if (redeem && (!Number.isSafeInteger(body.price) || body.price < 0)) throw new ValidationError('price 必须为非负整数');
+      if (redeem) {
+        if (Object.hasOwn(body, 'free')) throw new ValidationError('兑换不接受 free 字段，请传实际兑换价');
+        if (!Number.isSafeInteger(body.price) || body.price < 0) throw new ValidationError('price 必须为非负整数');
+        if (body.defaultItemId !== undefined && body.offerId !== undefined) {
+          throw new ValidationError('defaultItemId 和 offerId 只能传一个');
+        }
+        for (const key of ['defaultItemId', 'offerId']) {
+          if (body[key] !== undefined && (typeof body[key] !== 'string' || !/^[\w.-]{1,96}$/.test(body[key]))) {
+            throw new ValidationError(`${key} 必须是 1 至 96 位字母、数字、点、下划线或短横线`);
+          }
+        }
+      }
       let label = '';
       if (redeem && body.label !== undefined) {
         if (typeof body.label !== 'string' || [...body.label].length > 80 || /[\u0000-\u001f<>]|\{\{|\}\}/u.test(body.label)) {
@@ -397,9 +413,10 @@ async function handle(req, res, direct = false) {
         }
         label = body.label;
       }
-      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price, label) : repository.refundPoints(user.id, operationId);
+      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price, label, body) : repository.refundPoints(user.id, operationId);
       if (result.kind === 'missing') return send(req, res, 404, { error: '找不到本人的兑换记录' });
-      if (result.kind === 'conflict') return send(req, res, 409, { error: '操作编号对应的价格不一致' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '操作编号对应的兑换来源或价格不一致' });
+      if (result.kind === 'priceMismatch') return send(req, res, 409, { error: '找不到主线道具或本人的兑换权，或兑换价不一致，请同步后重试' });
       if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
       return send(req, res, 200, result);
     }
@@ -444,6 +461,10 @@ async function handle(req, res, direct = false) {
     }
     if (req.method === 'GET' && url.pathname === '/api/workshop/vocabulary') {
       return send(req, res, 200, repository.getWorkshopVocabulary());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/workshop') {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      return send(req, res, 200, worldbookPage(url.searchParams, 'workshop', user.id));
     }
     if (url.pathname.startsWith('/api/admin/')) {
       const admin = requireAdmin(req, res);
@@ -625,17 +646,28 @@ async function handle(req, res, direct = false) {
       }
       return send(req, res, 404, { error: '管理员接口不存在' });
     }
+    if (url.pathname === '/api/resident-entries' && (req.method === 'GET' || req.method === 'POST')) {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      if (req.method === 'GET') return send(req, res, 200, repository.getResidentEntries());
+      if (!isAdminUser(user)) return send(req, res, 403, { error: '仅管理员可编辑常驻条目' });
+      const result = repository.saveResidentEntry(user.id, await readBody(req), req.network.clientIp);
+      if (result.kind === 'forbidden') return send(req, res, 403, { error: '当前账号或 IP 无权编辑常驻条目' });
+      if (result.kind === 'duplicate') return send(req, res, 409, { error: '已有同名常驻条目，请更换名称' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '常驻条目修订号不一致，请刷新后重试' });
+      if (result.kind === 'full') return send(req, res, 409, { error: '常驻条目最多 64 条' });
+      return send(req, res, 200, result);
+    }
     if (url.pathname === '/api/default-items' && (req.method === 'GET' || req.method === 'POST')) {
       const user = requireUserWithBan(req, res); if (!user) return;
       if (req.method === 'GET') {
         const offset = parseInteger(url.searchParams.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER);
         return send(req, res, 200, repository.pageDefaultItems(offset));
       }
-      if (!isAdminUser(user)) return send(req, res, 403, { error: '仅管理员可发布基础道具' });
+      if (!isAdminUser(user)) return send(req, res, 403, { error: '仅管理员可发布主线道具' });
       const result = repository.publishDefaultItem(user.id, await readBody(req));
-      if (result.kind === 'forbidden') return send(req, res, 403, { error: '仅管理员可发布基础道具' });
-      if (result.kind === 'duplicate') return send(req, res, 409, { error: '基础道具已有同名商品，请更换名称' });
-      if (result.kind === 'conflict') return send(req, res, 409, { error: '基础道具修订号不一致，请刷新后重试' });
+      if (result.kind === 'forbidden') return send(req, res, 403, { error: '仅管理员可发布主线道具' });
+      if (result.kind === 'duplicate') return send(req, res, 409, { error: '主线道具已有同名商品，请更换名称' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '主线道具修订号不一致，请刷新后重试' });
       return send(req, res, 200, result);
     }
     if (parts[0] === 'api' && parts[1] === 'worldbook') {

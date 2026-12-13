@@ -8,6 +8,7 @@ import { MAX_POINTS } from '../src/points.js';
 
 const archive = '/api/archive';
 const market = '/api/worldbook/workshop';
+const redeem = '/api/auth/redeem';
 const operationId = '1234567890abcdef1234567890abcdef';
 const questId = 'abcdef0123456789abcdef0123456789';
 
@@ -169,6 +170,97 @@ test('ledger records set, collect, free collect, redeem and refund once; quests 
   assert.deepEqual([redeem.amount, redeem.balance, redeem.label], [-30, 70, '兑换回音石']);
   assert.deepEqual([refund.amount, refund.balance, refund.label], [30, 100, '兑换回音石']);
   assert.deepEqual(await api(`${archive}?kind=ledger&limit=2&offset=0`, alice).then(result => result.items.map(item => item.kind)), ['quest']);
+});
+
+test('redeem rejects free and ambiguous sources, checks main item prices, and replays the original operation after repricing', async t => {
+  const { api, admin, alice } = await start(t);
+  const defaultItemId = 'main.echo';
+  const purchase = { operationId, defaultItemId, price: 12 };
+  const pay = (body, status) => api(redeem, alice, body, status);
+  for (const free of [true, false, 0, null, 'false']) await pay({ operationId, price: 0, free }, 400);
+  await pay({ ...purchase, offerId: 'also-present' }, 400);
+  for (const key of ['offerId', 'defaultItemId']) {
+    for (const id of ['', ' ', 'a/b', 'x'.repeat(97), null, 1, ['a']]) await pay({ operationId, price: 12, [key]: id }, 400);
+    await pay({ operationId, price: 0, [key]: 'missing' }, 409);
+  }
+  const main = privatePackage(defaultItemId, '回音石');
+  const publish = (item, expectedRevision) => api('/api/default-items', admin, { item, expectedRevision });
+  assert.match((await api('/api/default-items', alice, { item: main, expectedRevision: 0 }, 403)).error, /主线道具/);
+  await publish(main, 0);
+  await pay(purchase, 402);
+  await api('/api/auth/points', alice, { points: 50 });
+  for (const price of [0, 11, 13]) await pay({ ...purchase, price }, 409);
+  assert.equal((await api(`${archive}?kind=ledger`, alice)).total, 1);
+  assert.deepEqual(await Promise.all([pay(purchase), pay(purchase)]), [{ points: 38 }, { points: 38 }]);
+
+  await publish({ ...main, meta: { ...main.meta, revision: 2, redeem_price: 0 } }, 1);
+  assert.deepEqual(await pay({ ...purchase, label: '重试' }), { points: 38 });
+  await pay({ ...purchase, free: false }, 400);
+  await pay({ ...purchase, price: 0 }, 409);
+  await pay({ ...purchase, defaultItemId: 'other' }, 409);
+  await pay({ operationId, offerId: defaultItemId, price: 12 }, 409);
+  const next = { ...purchase, operationId: '2'.repeat(32) };
+  await pay(next, 409);
+  assert.deepEqual(await pay({ ...next, price: 0 }), { points: 38 });
+  assert.deepEqual(await api('/api/auth/refund', alice, { operationId }), { points: 50 });
+  assert.deepEqual(await pay(purchase), { points: 50 });
+  assert.deepEqual(await pay({ operationId: '3'.repeat(32), price: 2 }), { points: 48 });
+  const page = await api(`${archive}?kind=ledger`, alice);
+  assert.deepEqual(page.items.map(item => item.amount), [-2, 12, 0, -12, 50]);
+});
+
+test('offer redemption uses each owner’s collected redeem_price even after free collection, repricing and deletion', async t => {
+  const { api, admin, alice, bob } = await start(t);
+  const pack = privatePackage('package.id', '已收录商品');
+  pack.meta.point_price = 17;
+  const content = JSON.stringify(pack);
+  const { item } = await api(market, alice, { name: '快照价', content }, 201);
+  const collect = (token, row) => api(`${market}/${row.id}/collect`, token, {
+    free: true, expectedPrice: 17, ifUpdatedAt: row.updatedAt,
+  });
+  const body = { operationId, offerId: item.id, price: 12 };
+  await api('/api/auth/points', bob, { points: 30 });
+  await api(redeem, bob, body, 409);
+  assert.equal((await collect(bob, item)).points, 30);
+  await api(redeem, alice, body, 409);
+  await api(redeem, bob, { ...body, offerId: pack.meta.id }, 409);
+  await api(redeem, bob, { ...body, free: true }, 400);
+  for (const price of [0, 17]) await api(redeem, bob, { ...body, price }, 409);
+
+  pack.meta.redeem_price = 0;
+  const changed = (await api(market, alice, { ...item, ifUpdatedAt: item.updatedAt, content: JSON.stringify(pack) }, 201)).item;
+  await collect(admin, changed);
+  await api(`${market}/${item.id}`, alice, undefined, 200, 'DELETE');
+  await api(redeem, bob, { ...body, price: 0 }, 409);
+  await api(redeem, admin, body, 409);
+  assert.deepEqual(await api(redeem, admin, { ...body, price: 0 }), { points: 0 });
+  assert.deepEqual(await api(redeem, bob, body), { points: 18 });
+  assert.deepEqual(await api(redeem, bob, body), { points: 18 });
+  const ledger = await api(`${archive}?kind=ledger`, bob);
+  assert.deepEqual(ledger.items.map(item => item.amount), [-12, 0, 30]);
+});
+
+test('missing snapshot prices fail closed and a failed redemption ledger rolls back the source and debit', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const repo = createRepository(db);
+  repo.createUser({ id: 'u', username: 'u', passwordHash: 'test', role: 'user', createdAt: 't', updatedAt: 't' });
+  repo.setPoints('u', 20);
+  const add = db.prepare(`INSERT INTO workshop_collections(user_id, entry_id, name, content, author_name)
+    VALUES ('u', ?, '旧快照', ?, '作者')`);
+  const pay = (offerId, price) => repo.redeemPoints('u', operationId, price, '', { offerId });
+  add.run('text', '无商品包');
+  add.run('absent', workshopContent(0));
+  add.run('invalid', JSON.stringify({ format: 'arcadia-item', version: 2, meta: { redeem_price: '0' } }));
+  for (const id of ['text', 'absent', 'invalid']) assert.equal(pay(id, 0).kind, 'priceMismatch');
+  add.run('valid', JSON.stringify(privatePackage('echo', '回音石')));
+  db.exec(`CREATE TEMP TRIGGER reject_redeem BEFORE INSERT ON point_ledger WHEN NEW.kind = 'redeem'
+    BEGIN SELECT RAISE(ABORT, 'reject redeem'); END`);
+  assert.throws(() => pay('valid', 12), /reject redeem/);
+  assert.equal(repo.getUser('u').points, 20);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM point_redemptions').pluck().get(), 0);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM point_redemption_sources').pluck().get(), 0);
+  assert.equal(repo.pagePointLedger('u').total, 1);
 });
 
 test('point ledger and quest writes roll back atomically with failed collection or ledger inserts', t => {

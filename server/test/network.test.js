@@ -144,6 +144,30 @@ test('open CORS accepts Bearer but does not read, write or clear cross-origin co
   }
 });
 
+test('resident entries accept same-origin admin cookies, require Bearer across origins and enforce IP bans', async t => {
+  const { api, admin, local } = await start(t);
+  const route = '/api/resident-entries';
+  const login = await api('/api/admin/login', { headers: local, body: admin, ip: adminIp });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const headers = { ...local, cookie };
+  const body = { name: '常驻说明', content: '跨行\n说明', enabled: false, order: 42, expectedRevision: 0 };
+  for (const payload of [undefined, body]) {
+    assert.equal((await api(route, { headers: { origin: tavern, cookie }, body: payload })).status, 401);
+  }
+  assert.equal((await api(route, { headers })).version, 1);
+  const saved = await api(route, { headers, body });
+  assert.equal(saved.status, 200);
+  const page = await api(route, { token: login.token, headers: { origin: tavern } });
+  assert.equal(page.version, 2);
+  assert.deepEqual(page.items.at(-1), saved.item);
+  assert.equal((await api('/api/admin/ip-bans', { headers, ip: adminIp, body: { ip: userIp, duration: '1d' } })).status, 200);
+  for (const payload of [undefined, body]) {
+    const denied = await api(route, { headers, ip: userIp, body: payload });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.method, 'ip');
+  }
+});
+
 test('allowlist rejects before writes; same-origin admin still works over HTTPS', async t => {
   const { api, admin, visitor, local, db } = await start(t, `http://localhost:8000, ${tavern}`);
   const login = await api('/api/admin/login', { body: admin, headers: local, ip: adminIp });

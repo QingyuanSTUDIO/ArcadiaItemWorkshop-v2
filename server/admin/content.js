@@ -1,6 +1,7 @@
-import { $, api, badge, busy, confirmAction, date, empty, esc, icon, notify, problem } from './shell.js';
+import { $, api, badge, busy, confirmAction, date, empty, esc, icon, notify, pager, problem } from './shell.js';
 
-const sections = { worldbook:'世界书本体', workshop:'创意工坊', review:'审核队列' };
+const worldbookSections = { worldbook:'世界书本体', workshop:'创意工坊', review:'审核队列' };
+const sections = { ...worldbookSections, resident:'常驻条目', defaults:'主线道具' };
 const categories = ['商品','综合商品','生物','药品','改造','特殊改造','装备','武器'];
 const counts = {downloadCount:'下载',likeCount:'点赞',reportCount:'举报'};
 const opts = (pairs,key) => pairs.map(([v,t]) => `<option value="${esc(v)}" ${key === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
@@ -11,13 +12,24 @@ export function mount(_me, page) {
   const query = new URLSearchParams(location.search).get('module');
   let section = Object.hasOwn(sections, query) ? query : 'worldbook';
   let items = [], selected = null, dirty = false, saving = false, generation = 0;
-  $('tools').innerHTML = `<button class="primary" id="add">${icon('Plus')}新建条目</button>`;
-  $('view').innerHTML = `<div class="tabs" id="modules">${Object.entries(sections).map(([key,label]) => `<button data-section="${key}">${label}</button>`).join('')}</div>
-    <div class="library"><div class="catalog"><label class="search">${icon('Search')}<input type="search" id="query" aria-label="搜索条目" placeholder="条目、作者或世界书"></label>
-    <div class="row"><strong id="count"></strong><div class="spacer"></div><select id="books" aria-label="世界书筛选"></select></div><div id="entries"></div></div>
-    <div id="editor"></div></div>`;
+  let defaultOffset = 0;
+  $('view').innerHTML = `<div class="tabs" id="modules">${Object.entries(sections).map(([key,label]) => `<button data-section="${key}" aria-pressed="${key === section}">${label}</button>`).join('')}</div><div id="panel"></div>`;
   const canLeave = () => !saving && (!dirty || confirmAction('放弃未保存的更改？','当前条目的编辑内容将丢失。','放弃更改'));
   window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+  const write = (b, fn) => busy(b, async () => {
+    if (saving) return;
+    saving = true;
+    const form = $('entryForm');
+    form.inert = true;
+    try { await fn(); } finally { form.inert = false; saving = false; }
+  }, $('entryError'));
+
+  function worldbookPanel() {
+    $('panel').innerHTML = `<div class="library"><div class="catalog"><label class="search">${icon('Search')}<input type="search" id="query" aria-label="搜索条目" placeholder="条目、作者或世界书"></label>
+      <div class="row"><strong id="count"></strong><div class="spacer"></div><select id="books" aria-label="世界书筛选"></select></div><div id="entries"></div></div>
+      <div id="editor"></div></div>`;
+    $('query').oninput = $('books').onchange = renderList;
+  }
   function renderList() {
     const term = $('query').value.trim().toLowerCase();
     const results = items.filter(i => (!$('books').value || i.worldbookName === $('books').value) &&
@@ -48,7 +60,7 @@ export function mount(_me, page) {
       <label>条目内容<textarea id="content" rows="7" maxlength="20000">${esc(item.content)}</textarea></label>
       ${saved ? `<details><summary>上传信息与互动数据</summary><p>${esc(item.authorName || '系统')} · ${esc(item.authorId || '无作者 ID')}<br>创建 ${date(item.createdAt)} · 更新 ${date(item.updatedAt)}</p>
       <div class="fields stats">${Object.entries(counts).map(([k,v]) => input(k,v,item[k],'type="number" min="0" step="1" required')).join('')}</div><p id="reactions">加载中…</p></details>
-      <div class="row separated"><select id="target" aria-label="目标分区">${opts(Object.entries(sections).filter(([k]) => k !== section))}</select><button type="button" id="transfer">${icon('Layers3')}保存到分区</button></div>` : ''}
+      <div class="row separated"><select id="target" aria-label="目标分区">${opts(Object.entries(worldbookSections).filter(([k]) => k !== section))}</select><button type="button" id="transfer">${icon('Layers3')}保存到分区</button></div>` : ''}
       <div id="entryError" role="alert"></div><footer>${saved ? `<button type="button" id="remove" class="danger">${icon('Trash2')}删除</button>` : '<button type="button" id="cancel">取消</button>'}<div class="spacer"></div><button class="primary" id="save">${icon('Save')}保存条目</button></footer></form>`;
     $('strategy').onchange = () => { $('keys').disabled = $('strategy').value === 'constant'; };
     $('strategy').onchange();
@@ -57,13 +69,6 @@ export function mount(_me, page) {
       dirty = true;
       $('changed').textContent = '未保存';
     };
-    const write = (b, fn) => busy(b, async () => {
-      if (saving) return;
-      saving = true;
-      const form = $('entryForm');
-      form.inert = true;
-      try { await fn(); } finally { form.inert = false; saving = false; }
-    }, $('entryError'));
     $('entryForm').onsubmit = e => {
       e.preventDefault();
       write($('save'), async () => {
@@ -115,26 +120,247 @@ export function mount(_me, page) {
     $('books').innerHTML = opts([['','全部世界书'], ...books.map(b => [b,b])], current);
     edit(item);
   }
-  async function load(next = section) {
+
+  function catalogPanel(version, intro, hint, search = '') {
+    $('panel').innerHTML = `<p class="catalog-hint" id="catalogHint">${icon('Info')}<span>${intro}<span>${hint}</span></span></p>
+      <div class="library ${section}"><div class="catalog">
+        ${search ? `<label class="search">${icon('Search')}<input type="search" id="query" aria-label="${search}" placeholder="${search}"></label>` : ''}
+        <div class="row"><strong id="count"></strong><small id="catalogVersion">目录版本 ${esc(version)}</small></div>
+        <div id="entries"></div><div id="pages"></div>
+      </div><div id="editor"></div></div>`;
+  }
+
+  function showResidents(data, id, draft) {
+    const rows = data.items;
+    catalogPanel(data.version, '内置两条脚本种子，更新需玩家手动确认。', '默认开关仅用于新增，更新保留本地开关。',
+      rows.length > 5 ? '搜索常驻条目' : '');
+    $('count').textContent = `共 ${rows.length} 条`;
+    const list = $('entries');
+    list.innerHTML = rows.map((item, i) => `<button data-pick="${i}">
+      <span class="row"><b>${esc(item.name)}</b>${['intro','slots'].includes(item.id) ? badge('脚本种子','teal') : ''}</span>
+      <small>顺序 ${esc(item.order)} · 默认${item.enabled ? '开启' : '关闭'}</small></button>`).join('') || empty('暂无常驻条目');
+    if ($('query')) $('query').oninput = () => {
+      const term = $('query').value.trim().toLowerCase();
+      for (const b of list.children) b.hidden = !rows[b.dataset.pick].name.toLowerCase().includes(term);
+      $('count').textContent = term ? `匹配 ${list.querySelectorAll('button:not([hidden])').length} / ${rows.length} 条` : `共 ${rows.length} 条`;
+    };
+    function pick(item, values) {
+      selected = item;
+      dirty = !!values;
+      for (const button of list.querySelectorAll('button')) button.setAttribute('aria-pressed', String(rows[button.dataset.pick] === item));
+      if (!item) { $('editor').innerHTML = empty('请选择或新建条目'); return; }
+      editResident(item, values || item, data);
+    }
+    list.onclick = async e => {
+      const b = e.target.closest('[data-pick]');
+      if (b && rows[b.dataset.pick] !== selected && await canLeave()) pick(rows[b.dataset.pick]);
+    };
+    const initial = rows.find(i => i.id === id) || rows[0];
+    $('add').onclick = async () => {
+      if (!await canLeave()) return;
+      const previous = selected?.id ? selected : initial;
+      pick({name:'', content:'', enabled:true, order:100});
+      $('cancel').onclick = async () => { if (await canLeave()) pick(previous); };
+      $('name').focus();
+    };
+    pick(initial, draft);
+    const active = list.querySelector('[aria-pressed=true]');
+    if (active) list.scrollTop = active.offsetTop - list.offsetTop + active.offsetHeight - list.clientHeight;
+  }
+
+  function editResident(item, values, data) {
+    const saved = !!item.id;
+    $('editor').innerHTML = `<form id="entryForm" class="resident-form" novalidate>
+      <div class="row"><h2>${saved ? '编辑' : '新建'}常驻条目</h2>${saved ? badge('修订 '+item.revision) : ''}
+        <label class="row default-switch">默认启用<input id="enabled" type="checkbox" role="switch" aria-describedby="catalogHint" ${values.enabled ? 'checked' : ''}></label></div>
+      <div class="fields"><label>条目名称<input id="name" required autocomplete="off" placeholder="单行，最多 80 个字符" value="${esc(values.name)}"></label>
+        <label>顺序<input id="order" type="number" inputmode="numeric" min="0" max="9999" step="1" required value="${esc(values.order)}"></label></div>
+      <div class="row resident-label"><label for="content">条目内容</label>${badge('蓝灯','blue')}<small>固定在角色定义后</small><small id="contentLength"></small></div>
+      <textarea id="content" rows="10" aria-describedby="contentLength entryError" required placeholder="输入纯文本，不支持宏"></textarea>
+      <footer><div id="entryError" role="alert"></div>
+        ${saved ? '' : '<button type="button" id="cancel">取消</button>'}<small id="changed" role="status"></small><div class="spacer"></div>
+        <button type="button" id="reviewResident" hidden>${icon('RefreshCw')}核对新版</button>
+        <button id="save" class="primary">${icon('Save')}保存到服务器</button></footer>
+    </form>`;
+    const form = $('entryForm'), save = $('save'), review = $('reviewResident'), error = $('entryError');
+    $('content').value = values.content;
+    const read = () => ({name:$('name').value.trim(), content:$('content').value, enabled:$('enabled').checked, order:$('order').valueAsNumber});
+    function validate() {
+      const values = read();
+      const size = [...values.content].length;
+      $('contentLength').textContent = `${size} / 6000`;
+      $('changed').textContent = dirty ? '未保存' : '';
+      const message = residentError(values, size);
+      if (review.hidden) error.textContent = dirty ? message : '';
+      save.disabled = !!message || !dirty;
+      return !message && dirty;
+    }
+    form.oninput = () => { dirty = true; validate(); };
+    validate();
+    form.onsubmit = e => {
+      e.preventDefault();
+      if (!review.hidden || !validate()) return;
+      write(save, async () => {
+        const body = {...read(), expectedRevision:saved ? item.revision : 0};
+        if (saved) body.id = item.id;
+        try {
+          const result = await api('resident-entries', body);
+          const rows = data.items.filter(i => i.id !== result.item.id);
+          rows.push(result.item);
+          rows.sort((a,b) => b.order - a.order || (a.id < b.id ? -1 : 1));
+          showResidents({version:result.version,items:rows}, result.item.id);
+          notify('常驻条目已保存到服务器');
+        } catch (e) {
+          if (saved && e.status === 409 && !/同名|重名/.test(e.message)) {
+            save.hidden = true;
+            review.hidden = false;
+            throw Error('服务器上的条目已更新。草稿已保留，请核对新版。');
+          }
+          throw e;
+        }
+      });
+    };
+    review.onclick = () => write(review, async () => {
+      const latest = await api('resident-entries');
+      const fresh = latest.items.find(i => i.id === item.id);
+      if (!fresh) throw Error('找不到原条目。草稿已保留，请刷新核对。');
+      const draft = read();
+      const choice = await compareResident(item.revision, draft, fresh);
+      if (choice === 'draft' || choice === 'server') showResidents(latest, item.id, choice === 'draft' ? draft : null);
+      else error.textContent = '草稿已保留，请核对新版后再保存。';
+    });
+  }
+
+  function showDefaults({items, total, version, limit, offset}) {
+    defaultOffset = offset;
+    dirty = false;
+    const paged = items.length < total;
+    catalogPanel(version, '主线道具库仅展示已推送的道具。', '请在酒馆终端的管理员面板发布或编辑。',
+      (paged ? '本页' : '') + '名称、种类、类型、作者或 ID');
+    if (paged) {
+      $('pages').innerHTML = pager(offset, limit, total);
+      $('prev').onclick = () => load('defaults', offset - limit).catch(problem);
+      $('next').onclick = () => load('defaults', offset + limit).catch(problem);
+    }
+    function render() {
+      const terms = $('query').value.toLowerCase().trim().split(/\s+/);
+      const matches = items.filter(({meta, item}) => {
+        const text = [item.item_name, meta.category, item.item_type, meta.author, meta.id, item.quality].join(' ').toLowerCase();
+        return terms.every(term => text.includes(term));
+      });
+      $('count').textContent = terms[0] ? `匹配 ${matches.length} / ${total} 件` : `共 ${total} 件`;
+      const list = $('entries');
+      list.innerHTML = matches.map(({item,meta}, i) => `<button data-pick="${i}">
+        <span class="row"><b>${esc(item.item_name)}</b>${badge(item.quality,'iris')}</span>
+        <small>${esc(meta.category)} · ${esc(item.item_type)} · ${esc(meta.redeem_price)} 狄隆 / 次</small></button>`).join('') || empty(total ? '没有匹配的道具' : '暂无已推送的道具');
+      function pick(pack) {
+        selected = pack;
+        for (const button of list.querySelectorAll('button')) button.setAttribute('aria-pressed',String(matches[button.dataset.pick] === pack));
+        $('editor').innerHTML = pack ? defaultDetail(pack) : '';
+      }
+      list.onclick = e => {
+        const b = e.target.closest('[data-pick]');
+        if (b) pick(matches[b.dataset.pick]);
+      };
+      pick(matches.find(p => p.meta.id === selected?.meta.id) || matches[0]);
+      list.scrollTop = 0;
+    }
+    $('query').oninput = render;
+    render();
+  }
+
+  async function load(next = section, offset = next === section ? defaultOffset : 0) {
     if (!await canLeave()) return;
     const run = ++generation;
-    const data = await api(`admin/worldbook?module=${next}`);
-    if (run !== generation || saving) return;
-    if (next !== section) { $('query').value = $('books').value = ''; }
-    section = next;
-    history.replaceState(null,'','/admin/content?module='+section);
-    items = data.items;
-    $('modules').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.section === section)));
-    $('add').hidden = section === 'review';
-    sync(items.find(i => i.id === selected?.id) || items[0]);
+    $('panel').inert = $('tools').inert = true;
+    try {
+      const data = next === 'defaults' ? await readDefaults(offset, () => run === generation)
+        : await api(next === 'resident' ? 'resident-entries' : `admin/worldbook?module=${next}`);
+      if (run !== generation) return;
+      const changed = next !== section;
+      if (changed) selected = null;
+      section = next;
+      history.replaceState(null,'','/admin/content?module='+section);
+      $('modules').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.section === section)));
+      $('tools').innerHTML = section === 'review' || section === 'defaults' ? '' : `<button class="primary" id="add">${icon('Plus')}新建条目</button>`;
+      if (section === 'defaults') return showDefaults(data);
+      if (section === 'resident') return showResidents(data, selected?.id);
+      if (changed || !$('books')) worldbookPanel();
+      if ($('add')) $('add').onclick = async () => { if (await canLeave()) edit({}); };
+      items = data.items;
+      sync(items.find(i => i.id === selected?.id) || items[0]);
+    } catch (error) {
+      if (run === generation) throw error;
+    } finally {
+      if (run === generation) $('panel').inert = $('tools').inert = false;
+    }
   }
   $('modules').onclick = e => {
     const next = e.target.closest('[data-section]')?.dataset.section;
     if (next && next !== section) { problem(null); load(next).catch(problem); }
   };
-  $('add').onclick = async () => { if (await canLeave()) edit({}); };
-  $('query').oninput = $('books').onchange = renderList;
   return () => load();
+}
+
+function residentError({name, content, order}, size) {
+  if (!name || [...name].length > 80 || /[\p{Cc}\u2028\u2029]/u.test(name)) return '名称须为 1 至 80 个字符的单行文本。';
+  if (!Number.isInteger(order) || order < 0 || order > 9999) return '顺序须为 0 至 9999 的整数。';
+  if (!content.trim() || size > 6000) return '内容不能为空，最多 6000 个字符。';
+  if ([name,content].some(text => /\{\{|\}\}/.test(text))) return '名称和内容不支持宏，请移除 {{ 或 }}。';
+  if ([name,content].some(text => /[\p{Cs}\u2028\u2029<>]|javascript\s*:|\bon(?:error|load|click|mouseover)\s*=/iu.test(text)) ||
+      /\p{Cc}/u.test(content.replace(/\n/g,''))) return '请使用纯文本，不含标签、脚本或控制字符。';
+  return '';
+}
+
+function compareResident(revision, draft, fresh) {
+  const preview = (label, item) => `<section><strong>${esc(label)}</strong><b>${esc(item.name)}</b>
+    <small>顺序 ${esc(item.order)} · 默认${item.enabled ? '开启' : '关闭'}</small><p tabindex="0">${esc(item.content)}</p></section>`;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'residentConflict';
+  dialog.setAttribute('aria-labelledby','compareTitle');
+  dialog.innerHTML = `<form method="dialog"><h2 id="compareTitle">核对常驻条目</h2>
+    <div class="compare">${preview('我的草稿 · 基于修订 '+revision, draft)}${preview('服务器 · 修订 '+fresh.revision, fresh)}</div>
+    <p>载入新版会放弃草稿。保留草稿后，需再次保存才会覆盖服务器上的版本。</p>
+    <footer><button value="cancel" autofocus>取消</button><button value="server">载入新版</button><button class="primary" value="draft">保留草稿</button></footer></form>`;
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise(resolve => { dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue); }; });
+}
+
+// Search small catalogs across pages. Larger ones stay browsable without an unbounded download.
+async function readDefaults(offset, current) {
+  const page = start => api(`default-items?limit=50&offset=${start}`);
+  const data = await page(offset);
+  if (offset || data.total > 500) return data;
+  while (data.items.length < data.total && current()) {
+    const next = await page(data.items.length);
+    if (next.version !== data.version || next.total !== data.total || next.offset !== data.items.length || !next.items.length) {
+      throw Error('主线道具库已变化，请刷新后重试。');
+    }
+    data.items.push(...next.items);
+  }
+  return data;
+}
+
+function defaultDetail({meta, item, lore, display}) {
+  const fields = pairs => pairs.filter(([,value]) => value).map(([label,value]) =>
+    `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('');
+  const attributes = fields([['部位',item.slot],['外观',item.form],['穿戴状态',item.wear_state],['耐久',item.durability],
+    ['属性',item.item_attr],['来源',item.origin],['标价',item.price]]);
+  const copy = fields([['关键词',lore.keywords.join('、')],['机制与用法',lore.mechanism_usage],['使用场景',lore.scenarios],
+    ['限制与例外',lore.safety_override],['AI 指令',lore.ai_directive],['背景',lore.background],['用法',lore.usage],
+    ['机制',lore.mechanism],['限制',lore.limitations],['封面',display.cover],['作者寄语',display.author_note]]);
+  return `<section id="defaultDetail">
+    <div class="row"><h2>${esc(item.item_name)}</h2>${badge(item.quality,'iris')}<div class="spacer"></div>${badge('只读')}</div>
+    ${display.summary ? `<p class="hint">${esc(display.summary)}</p>` : ''}
+    <dl class="product-facts">${fields([['物品种类',meta.category],['物品类型',item.item_type],['数量',`${item.quantity} ${item.unit}`],
+      ['每次价格',`${meta.redeem_price} 狄隆`],['作者',meta.author || '未署名'],['世界',meta.world || '未指定'],
+      ['修订号',meta.revision],['道具 ID',meta.id]])}</dl>
+    ${meta.tags.length ? `<div class="row product-tags">${meta.tags.map(t => badge(t,'teal')).join('')}</div>` : ''}
+    <h3>道具效果</h3>${item.effect.length ? `<ul>${item.effect.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : '<small>暂无效果</small>'}
+    ${attributes ? `<dl class="product-copy">${attributes}</dl>` : ''}
+    ${copy ? `<details open><summary>设定与文案</summary><dl class="product-copy">${copy}</dl></details>` : ''}
+  </section>`;
 }
 
 // The API returns each immutable workshop-vocabulary.json list followed by its additions.

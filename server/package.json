@@ -1,11 +1,11 @@
 {
   "name": "arcadia-item-workshop-server",
-  "version": "2.15.0",
+  "version": "2.16.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/network.js && node --check src/database.js && node --check src/validation.js && node --check src/workshop-vocabulary.js && node --check src/workshop-vocabulary-store.js",
+    "check": "node --check src/server.js && node --check src/network.js && node --check src/database.js && node --check src/validation.js && node --check src/workshop-vocabulary.js && node --check src/workshop-vocabulary-store.js && node --check src/resident-entries.js",
     "test": "node --test",
     "test:ui": "node scripts/admin-ui-check.cjs"
   },

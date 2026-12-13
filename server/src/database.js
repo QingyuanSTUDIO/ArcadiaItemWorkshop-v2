@@ -9,6 +9,7 @@ import { createWorkshop, entryTimestamp, installWorkshopInteractions } from './w
 import { createCreatorStore, equippedTitle, installCreatorTitles } from './creator.js';
 import { createPointStore, MAX_POINTS } from './points.js';
 import { createDefaultItemStore, installDefaultItems } from './default-items.js';
+import { createResidentEntryStore, installResidentEntries } from './resident-entries.js';
 import { createArchiveStore, installAccountData } from './archive.js';
 
 function installWorkshopFacets(db) {
@@ -19,6 +20,8 @@ function installWorkshopFacets(db) {
       const pack = parseWorkshopPackage(content);
       yield ['productCategory', productCategory(pack?.meta?.category, category)];
       if (!pack) return;
+      const type = pack.item?.item_type;
+      if (typeof type === 'string' && type) yield ['itemType', type];
       if (typeof pack.item?.quality === 'string') yield ['quality', pack.item.quality];
       if (!Array.isArray(pack.meta?.tags)) return;
       const tags = new Set();
@@ -37,12 +40,16 @@ function installWorkshopFacets(db) {
         PRIMARY KEY(entry_id, kind, value)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS idx_workshop_facet ON workshop_facets(kind, value, entry_id);
-      -- Pre-2.15 databases already have tag and quality facets, but no product category.
+      CREATE TABLE IF NOT EXISTS workshop_facet_migrations (kind TEXT PRIMARY KEY) WITHOUT ROWID;
+    `);
+    // Plain text and compact packages may never have an item_type. Mark the whole pass atomically.
+    const migration = db.prepare("INSERT OR IGNORE INTO workshop_facet_migrations(kind) VALUES ('itemType')").run();
+    if (!migration.changes) return;
+    // Also supplies the category, quality and tags when upgrading directly from a pre-2.15 database.
+    db.exec(`
       INSERT OR IGNORE INTO workshop_facets(entry_id, kind, value)
         SELECT e.id, t.kind, t.value FROM worldbook_entries e CROSS JOIN extract_workshop_facets(e.content, e.category) t
-        WHERE e.module = 'workshop' AND NOT EXISTS (
-          SELECT 1 FROM workshop_facets f WHERE f.entry_id = e.id AND f.kind = 'productCategory'
-        );
+        WHERE e.module = 'workshop';
     `);
   }).immediate();
 
@@ -70,7 +77,7 @@ const worldbookOrders = new Map([
   ['likes_asc', 'e.like_count ASC, e.created_at ASC, e.id ASC'],
 ]);
 
-function worldbookQuery({ module, worldbookName, category, productCategory, authorId, author, query, tags = [], match, quality, sort, includeReview }) {
+function worldbookQuery({ module, worldbookName, category, productCategory, itemType, authorId, author, query, tags = [], match, quality, sort, includeReview }) {
   const params = { module: module === 'review' ? 'workshop' : module };
   const conditions = ['e.module = @module'];
   if (includeReview) conditions.push(`e.moderation_status IN ('published', 'review')`);
@@ -83,6 +90,10 @@ function worldbookQuery({ module, worldbookName, category, productCategory, auth
   if (params.module === 'workshop' && productCategory) {
     conditions.push(`e.id IN (SELECT entry_id FROM workshop_facets WHERE kind = 'productCategory' AND value = @productCategory)`);
     params.productCategory = productCategory;
+  }
+  if (params.module === 'workshop' && itemType) {
+    conditions.push(`e.id IN (SELECT entry_id FROM workshop_facets WHERE kind = 'itemType' AND value = @itemType)`);
+    params.itemType = itemType;
   }
   if (authorId) { conditions.push('e.author_id = @authorId'); params.authorId = authorId; }
   if (author) { conditions.push('u.username = @author COLLATE NOCASE'); params.author = author; }
@@ -170,6 +181,16 @@ export function openDatabase(filename) {
       refunded INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(user_id, operation_id)
     ) WITHOUT ROWID;
+    -- Keep existing price-only operations intact. Retries outlive the referenced catalog entry.
+    CREATE TABLE IF NOT EXISTS point_redemption_sources (
+      user_id TEXT NOT NULL,
+      operation_id TEXT NOT NULL,
+      default_item_id TEXT,
+      offer_id TEXT,
+      CHECK ((default_item_id IS NULL) <> (offer_id IS NULL)),
+      PRIMARY KEY(user_id, operation_id),
+      FOREIGN KEY(user_id, operation_id) REFERENCES point_redemptions(user_id, operation_id) ON DELETE CASCADE
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS ip_bans (
       ip TEXT PRIMARY KEY,
       ban_until TEXT NOT NULL,
@@ -253,6 +274,7 @@ export function openDatabase(filename) {
   installAccountData(db);
   installCreatorTitles(db);
   installDefaultItems(db);
+  installResidentEntries(db);
   return db;
 }
 
@@ -282,11 +304,17 @@ export function createRepository(db, reportLimit = 5) {
     reportCount: Number(row.report_count) || 0, moderationStatus: row.moderation_status || 'published',
     createdAt: row.created_at, updatedAt: row.updated_at,
   });
-  const points = createPointStore(db);
+  const mainItem = db.prepare('SELECT package_json FROM default_items WHERE id = ?').pluck();
+  const license = db.prepare('SELECT content FROM workshop_collections WHERE user_id = ? AND entry_id = ?').pluck();
+  const points = createPointStore(db, (userId, defaultItemId, offerId) => {
+    const content = defaultItemId !== null ? mainItem.get(defaultItemId) : license.get(userId, offerId);
+    return content ? parseWorkshopPackage(content)?.meta?.redeem_price : undefined;
+  });
   const vocabulary = createWorkshopVocabularyStore(db);
   const workshop = createWorkshop(db, entryRow, points, vocabulary.read);
   const archive = createArchiveStore(db, workshop);
   const defaultItems = createDefaultItemStore(db, vocabulary.read);
+  const residentEntries = createResidentEntryStore(db);
   const creators = createCreatorStore(db);
   const terminalFor = id => String(createHash('sha256').update(id).digest().readUInt32BE() % 1000000).padStart(6, '0');
   const chatSelect = `SELECT m.*, u.username, u.chat_active_at, u.role AS author_role, u.chat_muted_until
@@ -450,6 +478,14 @@ export function createRepository(db, reportLimit = 5) {
     pageArchive: archive.page,
     pageDefaultItems: defaultItems.page,
     publishDefaultItem: defaultItems.publish,
+    getResidentEntries: residentEntries.read,
+    saveResidentEntry: db.transaction(function (userId, body, clientIp) {
+      // A role or ban can change while the request body is in flight.
+      if (getUserById.get(userId)?.role !== 'admin' || this.getActiveUserBan(userId) || (clientIp && this.getActiveIpBan(clientIp))) {
+        return { kind: 'forbidden' };
+      }
+      return residentEntries.save(body);
+    }).immediate,
     getWorkshopVocabulary: vocabulary.read,
     appendWorkshopVocabulary: vocabulary.append,
     collectWorkshopEntry: workshop.collect,

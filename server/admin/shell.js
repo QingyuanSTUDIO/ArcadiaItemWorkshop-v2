@@ -73,9 +73,9 @@ const section = location.pathname.split('/')[2];
 const page = section === 'content' && new URLSearchParams(location.search).get('module') === 'vocabulary'
   ? 'vocabulary' : Object.hasOwn(routes, section) ? section : 'overview';
 const name = routes[page][0];
-document.title = `${name} · 阿卡狄亚工坊 v2.15`;
+document.title = `${name} · 阿卡狄亚工坊 v2.16`;
 document.querySelectorAll('.brand').forEach(el => {
-  el.innerHTML = '<img src="/admin/crest.png" width="34" height="34" alt="">阿卡狄亚工坊 <span class="version">v2.15</span>';
+  el.innerHTML = '<img src="/admin/crest.png" width="34" height="34" alt="">阿卡狄亚工坊 <span class="version">v2.16</span>';
 });
 $('nav').innerHTML = Object.entries(routes).map(([key,[title,short,symbol,href]]) =>
   `<a href="${href || (key === 'overview' ? '/admin' : '/admin/' + key)}" ${key === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span><small>${short}</small></a>`).join('');

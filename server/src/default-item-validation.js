@@ -16,7 +16,7 @@ export function validateDefaultItemRequest(body, username, vocabulary) {
 
 export function attributeProduct(pack, username) {
   const { meta } = pack;
-  check(meta.point_price === 0, '基础道具的 meta.point_price 必须是 0');
+  check(meta.point_price === 0, '主线道具的 meta.point_price 必须是 0');
   check(plain(username, 80) && username.trim(), '发布账号名称不符合商品作者规范');
   const product = { ...pack, meta: { ...meta, author: username } };
   const json = JSON.stringify(product);
