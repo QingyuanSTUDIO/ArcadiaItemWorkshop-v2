@@ -1,6 +1,111 @@
 import fs from 'node:fs';
+import { createHash, randomInt } from 'node:crypto';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { parseWorkshopPackage } from './workshop-vocabulary.js';
+import { createWorkshop, entryTimestamp, installWorkshopInteractions } from './workshop.js';
+import { createCreatorStore, equippedTitle, installCreatorTitles } from './creator.js';
+import { createPointStore, MAX_POINTS } from './points.js';
+import { createDefaultItemStore, installDefaultItems } from './default-items.js';
+
+function installWorkshopFacets(db) {
+  // Only migration and writes parse content. The list/count queries use ordinary SQLite indexes.
+  db.table('extract_workshop_facets', {
+    columns: ['kind', 'value'],
+    *rows(content) {
+      const pack = parseWorkshopPackage(content);
+      if (!pack) return;
+      if (typeof pack.item?.quality === 'string') yield ['quality', pack.item.quality];
+      if (!Array.isArray(pack.meta?.tags)) return;
+      const tags = new Set();
+      for (const value of pack.meta.tags) {
+        if (typeof value === 'string' && value.trim()) tags.add(value.trim().toLowerCase());
+      }
+      for (const tag of tags) yield ['tag', tag];
+    },
+  });
+  db.transaction(() => {
+    if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='workshop_facets'`).get()) return;
+    db.exec(`
+      CREATE TABLE workshop_facets (
+        entry_id TEXT NOT NULL REFERENCES worldbook_entries(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY(entry_id, kind, value)
+      ) WITHOUT ROWID;
+      INSERT INTO workshop_facets(entry_id, kind, value)
+        SELECT e.id, t.kind, t.value FROM worldbook_entries e CROSS JOIN extract_workshop_facets(e.content) t
+        WHERE e.module = 'workshop';
+      CREATE INDEX idx_workshop_facet ON workshop_facets(kind, value, entry_id);
+    `);
+  }).immediate();
+
+  // TEMP keeps the triggers on the same connection as the table function, including admin writes/transfers.
+  db.exec(`
+    CREATE TEMP TRIGGER workshop_facet_insert AFTER INSERT ON main.worldbook_entries
+    WHEN NEW.module = 'workshop' BEGIN
+      INSERT INTO workshop_facets SELECT NEW.id, kind, value FROM extract_workshop_facets(NEW.content);
+    END;
+    CREATE TEMP TRIGGER workshop_facet_update AFTER UPDATE OF content, module ON main.worldbook_entries
+    WHEN OLD.module <> NEW.module OR OLD.content <> NEW.content BEGIN
+      DELETE FROM workshop_facets WHERE entry_id = OLD.id;
+      INSERT INTO workshop_facets SELECT NEW.id, kind, value FROM extract_workshop_facets(NEW.content)
+        WHERE NEW.module = 'workshop';
+    END;
+  `);
+}
+
+const worldbookOrders = new Map([
+  ['newest', 'e.created_at DESC, e.id DESC'],
+  ['oldest', 'e.created_at ASC, e.id ASC'],
+  ['downloads_desc', 'e.download_count DESC, e.created_at DESC, e.id DESC'],
+  ['downloads_asc', 'e.download_count ASC, e.created_at ASC, e.id ASC'],
+  ['likes_desc', 'e.like_count DESC, e.created_at DESC, e.id DESC'],
+  ['likes_asc', 'e.like_count ASC, e.created_at ASC, e.id ASC'],
+]);
+
+function worldbookQuery({ module, worldbookName, category, authorId, author, query, tags = [], match, quality, sort, includeReview }) {
+  const params = { module: module === 'review' ? 'workshop' : module };
+  const conditions = ['e.module = @module'];
+  if (includeReview) conditions.push(`e.moderation_status IN ('published', 'review')`);
+  else {
+    conditions.push('e.moderation_status = @status');
+    params.status = module === 'review' ? 'review' : 'published';
+  }
+  if (worldbookName) { conditions.push('e.worldbook_name = @worldbookName'); params.worldbookName = worldbookName; }
+  if (category) { conditions.push('e.category = @category'); params.category = category; }
+  if (authorId) { conditions.push('e.author_id = @authorId'); params.authorId = authorId; }
+  if (author) { conditions.push('u.username = @author COLLATE NOCASE'); params.author = author; }
+  if (tags.length) {
+    const placeholders = tags.map((tag, index) => {
+      params[`tag${index}`] = tag;
+      return `@tag${index}`;
+    });
+    const all = tags.length > 1 && match !== 'any';
+    if (all) params.tagCount = tags.length;
+    conditions.push(`e.id IN (SELECT entry_id FROM workshop_facets WHERE kind = 'tag'
+      AND value IN (${placeholders.join(',')}) ${all ? 'GROUP BY entry_id HAVING COUNT(*) = @tagCount' : ''})`);
+  }
+  if (quality) {
+    conditions.push(`e.id IN (SELECT entry_id FROM workshop_facets WHERE kind = 'quality' AND value = @quality)`);
+    params.quality = quality;
+  }
+  if (query) {
+    const tagMatch = params.module === 'workshop'
+      ? `OR EXISTS (SELECT 1 FROM workshop_facets t WHERE t.entry_id = e.id AND t.kind = 'tag' AND instr(t.value, @query))` : '';
+    conditions.push(`(instr(lower(e.name), @query) OR instr(lower(u.username), @query) ${tagMatch})`);
+    params.query = query.toLowerCase();
+  }
+  const users = 'LEFT JOIN users u ON u.id = e.author_id';
+  const where = `WHERE ${conditions.join(' AND ')}`;
+  const order = worldbookOrders.get(sort) || worldbookOrders.get('newest');
+  return {
+    params,
+    count: `SELECT COUNT(*) AS total FROM worldbook_entries e ${query || author ? users : ''} ${where}`,
+    select: `SELECT e.*, u.username AS author_name, u.role, u.creator_flags, u.equipped_title
+      FROM worldbook_entries e ${users} ${where} ORDER BY ${order}`,
+  };
+}
 
 export function openDatabase(filename) {
   fs.mkdirSync(path.dirname(filename), { recursive: true });
@@ -43,6 +148,13 @@ export function openDatabase(filename) {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE TABLE IF NOT EXISTS point_redemptions (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      operation_id TEXT NOT NULL,
+      price INTEGER NOT NULL CHECK(price >= 0),
+      refunded INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(user_id, operation_id)
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS ip_bans (
       ip TEXT PRIMARY KEY,
       ban_until TEXT NOT NULL,
@@ -69,13 +181,6 @@ export function openDatabase(filename) {
       UNIQUE(module, worldbook_name, uid)
     );
     CREATE INDEX IF NOT EXISTS idx_worldbook_module ON worldbook_entries(module, updated_at);
-    CREATE TABLE IF NOT EXISTS worldbook_reactions (
-      entry_id TEXT NOT NULL REFERENCES worldbook_entries(id) ON DELETE CASCADE,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      reaction TEXT NOT NULL CHECK(reaction IN ('like', 'report')),
-      created_at TEXT NOT NULL,
-      PRIMARY KEY(entry_id, user_id, reaction)
-    );
     CREATE TABLE IF NOT EXISTS chat_messages (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -96,6 +201,7 @@ export function openDatabase(filename) {
     );
   `);
   for (const definition of [
+    `points INTEGER NOT NULL DEFAULT 0 CHECK(typeof(points) = 'integer' AND points BETWEEN 0 AND ${MAX_POINTS})`,
     "last_ip TEXT NOT NULL DEFAULT ''",
     "ban_until TEXT NOT NULL DEFAULT ''",
     "ban_type TEXT NOT NULL DEFAULT ''",
@@ -107,13 +213,29 @@ export function openDatabase(filename) {
     try { db.exec(`ALTER TABLE users ADD COLUMN ${definition}`); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
   }
   try { db.exec("ALTER TABLE worldbook_entries ADD COLUMN category TEXT NOT NULL DEFAULT '商品'"); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
-  for (const column of ['download_count', 'like_count', 'report_count']) {
+  for (const column of ['download_count', 'like_count', 'dislike_count', 'report_count']) {
     try { db.exec(`ALTER TABLE worldbook_entries ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
   }
   try { db.exec("ALTER TABLE worldbook_entries ADD COLUMN moderation_status TEXT NOT NULL DEFAULT 'published'"); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
+  const chatColumns = db.pragma('table_info(chat_messages)').map(column => column.name);
+  for (const column of ['anonymous_number', 'sender_name', 'sender_title', 'persona', 'world', 'terminal']) {
+    if (!chatColumns.includes(column)) db.exec(`ALTER TABLE chat_messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+  }
   db.exec(`UPDATE users SET chat_sent_at = COALESCE((SELECT MAX(created_at) FROM chat_messages WHERE user_id = users.id), '')
     WHERE chat_sent_at = ''`);
-  db.exec('CREATE INDEX IF NOT EXISTS idx_chat_user_time ON chat_messages(user_id, created_at)');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_chat_user_time ON chat_messages(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_worldbook_name ON worldbook_entries(module, name);
+    CREATE INDEX IF NOT EXISTS idx_worldbook_time ON worldbook_entries(module, moderation_status, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_worldbook_category ON worldbook_entries(module, moderation_status, category, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_worldbook_author ON worldbook_entries(module, author_id, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_worldbook_downloads ON worldbook_entries(module, moderation_status, download_count, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_worldbook_likes ON worldbook_entries(module, moderation_status, like_count, created_at, id);
+  `);
+  installWorkshopFacets(db);
+  installWorkshopInteractions(db);
+  installCreatorTitles(db);
+  installDefaultItems(db);
   return db;
 }
 
@@ -125,7 +247,7 @@ export function createRepository(db, reportLimit = 5) {
   const getPublic = db.prepare("SELECT * FROM items WHERE id = ? AND status = 'published'");
   const getAny = db.prepare('SELECT * FROM items WHERE id = ?');
   const getUserByUsername = db.prepare('SELECT * FROM users WHERE username = ?');
-  const getUserById = db.prepare('SELECT id, username, role, last_ip, ban_until, ban_type, chat_active_at, chat_muted_until, chat_muted_reason, created_at, updated_at FROM users WHERE id = ?');
+  const getUserById = db.prepare('SELECT id, username, role, points, last_ip, ban_until, ban_type, chat_active_at, chat_muted_until, chat_muted_reason, created_at, updated_at FROM users WHERE id = ?');
   const parseJsonObject = value => {
     try {
       const parsed = JSON.parse(value || '{}');
@@ -134,9 +256,36 @@ export function createRepository(db, reportLimit = 5) {
       return {};
     }
   };
-  const entryRow = row => ({ id: row.id, module: row.module, worldbookName: row.worldbook_name, uid: row.uid, name: row.name, content: row.content, category: row.category || '商品', strategy: parseJsonObject(row.strategy_json), position: parseJsonObject(row.position_json), enabled: Boolean(row.enabled), authorId: row.author_id, authorName: row.author_name || '', downloadCount: Number(row.download_count) || 0, likeCount: Number(row.like_count) || 0, reportCount: Number(row.report_count) || 0, moderationStatus: row.moderation_status || 'published', createdAt: row.created_at, updatedAt: row.updated_at });
-  const chatRow = row => ({ id: row.id, userId: row.user_id, username: row.username, authorRole: row.author_role, muted: new Date(row.chat_muted_until).getTime() > Date.now(), content: row.content, likeCount: Number(row.like_count) || 0, dislikeCount: Number(row.dislike_count) || 0, createdAt: row.created_at, active: Number.isFinite(new Date(row.chat_active_at).getTime()) && Date.now() - new Date(row.chat_active_at).getTime() < 20 * 60 * 1000 });
-  const adminChatRow = row => ({ ...chatRow(row), userId: row.user_id, status: row.status, updatedAt: row.updated_at });
+  const entryRow = row => ({
+    id: row.id, module: row.module, worldbookName: row.worldbook_name, uid: row.uid, name: row.name,
+    content: row.content, category: row.category || '商品', strategy: parseJsonObject(row.strategy_json),
+    position: parseJsonObject(row.position_json), enabled: Boolean(row.enabled), authorId: row.author_id,
+    authorName: row.author_name || '', downloadCount: Number(row.download_count) || 0,
+    likeCount: Number(row.like_count) || 0, dislikeCount: Number(row.dislike_count) || 0,
+    reportCount: Number(row.report_count) || 0, moderationStatus: row.moderation_status || 'published',
+    createdAt: row.created_at, updatedAt: row.updated_at,
+  });
+  const points = createPointStore(db);
+  const workshop = createWorkshop(db, entryRow, points);
+  const defaultItems = createDefaultItemStore(db);
+  const creators = createCreatorStore(db);
+  const terminalFor = id => String(createHash('sha256').update(id).digest().readUInt32BE() % 1000000).padStart(6, '0');
+  const chatSelect = `SELECT m.*, u.username, u.chat_active_at, u.role AS author_role, u.chat_muted_until
+    FROM chat_messages m JOIN users u ON u.id = m.user_id`;
+  const chatById = db.prepare(`${chatSelect} WHERE m.id = ?`);
+  const chatSender = db.prepare('SELECT username, role, creator_flags, equipped_title FROM users WHERE id = ?');
+  const chatRow = row => {
+    const message = { id: row.id, content: row.content, createdAt: row.created_at,
+      likeCount: row.like_count, dislikeCount: row.dislike_count, anonymous: Boolean(row.anonymous_number) };
+    // The same allowlist covers public lists, send responses and both reactions.
+    if (message.anonymous) return { ...message, username: `匿名旅者 #${row.anonymous_number}` };
+    const lastActive = Date.parse(row.chat_active_at);
+    return { ...message, userId: row.user_id, username: row.sender_name || row.username, authorRole: row.author_role,
+      title: row.sender_title || '万界旅者', persona: row.persona, world: row.world, terminal: row.terminal || terminalFor(row.user_id),
+      muted: Date.parse(row.chat_muted_until) > Date.now(), active: Date.now() - lastActive < 20 * 60 * 1000 };
+  };
+  const adminChatRow = row => ({ ...chatRow(row), userId: row.user_id, username: row.username, authorRole: row.author_role,
+    muted: Date.parse(row.chat_muted_until) > Date.now(), status: row.status, updatedAt: row.updated_at });
   const insertReport = db.prepare('INSERT INTO reports (item_id, reporter_hash, reason, created_at) VALUES (?, ?, ?, ?)');
   const updateReportCount = db.prepare(`
     UPDATE items
@@ -227,32 +376,30 @@ export function createRepository(db, reportLimit = 5) {
         ON CONFLICT(module,worldbook_name,uid) DO UPDATE SET name=excluded.name,content=excluded.content,category=excluded.category,strategy_json=excluded.strategy_json,position_json=excluded.position_json,enabled=excluded.enabled,author_id=COALESCE(excluded.author_id,worldbook_entries.author_id),updated_at=excluded.updated_at`).run(entry);
       return entryRow(db.prepare('SELECT e.*, u.username AS author_name FROM worldbook_entries e LEFT JOIN users u ON u.id=e.author_id WHERE e.id = ?').get(entry.id) || db.prepare('SELECT e.*, u.username AS author_name FROM worldbook_entries e LEFT JOIN users u ON u.id=e.author_id WHERE e.module=? AND e.worldbook_name=? AND e.uid=?').get(entry.module, entry.worldbookName, entry.uid));
     },
-    listWorldbookEntries({ module, worldbookName = '', category = '', query = '', sort = 'newest', authorId = '', includeReview = false }) {
-      // 不依赖 SQLite JSON1 扩展；宝塔环境中的 SQLite 构建可能未启用该扩展。
-      const actualModule = module === 'review' ? 'workshop' : module;
-      const moderation = module === 'review' ? 'review' : 'published';
-      const rows = db.prepare("SELECT e.*, u.username AS author_name FROM worldbook_entries e LEFT JOIN users u ON u.id=e.author_id WHERE e.module = ? AND (e.moderation_status = ? OR (? = 1 AND e.moderation_status = 'review')) AND (? = '' OR e.worldbook_name = ?) AND (? = '' OR e.category = ?) AND (? = '' OR e.name LIKE ? OR COALESCE(u.username, '') LIKE ?) AND (? = '' OR e.author_id = ?) ORDER BY e.updated_at DESC").all(actualModule, moderation, includeReview ? 1 : 0, worldbookName, worldbookName, category, category, query, `%${query}%`, `%${query}%`, authorId, authorId).map(entryRow);
-      const compare = sort === 'oldest' ? (a, b) => a.createdAt.localeCompare(b.createdAt) : sort === 'downloads_desc' ? (a, b) => b.downloadCount - a.downloadCount : sort === 'downloads_asc' ? (a, b) => a.downloadCount - b.downloadCount : sort === 'likes_desc' ? (a, b) => b.likeCount - a.likeCount : sort === 'likes_asc' ? (a, b) => a.likeCount - b.likeCount : (a, b) => b.createdAt.localeCompare(a.createdAt);
-      return rows.sort(compare);
+    listWorldbookEntries(filters) {
+      const { select, params } = worldbookQuery(filters);
+      return db.prepare(select).all(params).map(entryRow);
     },
-    incrementWorldbookDownload(id) { db.prepare('UPDATE worldbook_entries SET download_count = download_count + 1, updated_at = updated_at WHERE id = ?').run(id); return this.getWorldbookEntry(id); },
-    incrementWorldbookLike(id) { db.prepare('UPDATE worldbook_entries SET like_count = like_count + 1 WHERE id = ?').run(id); return this.getWorldbookEntry(id); },
-    incrementWorldbookReport(id) { db.prepare("UPDATE worldbook_entries SET report_count = report_count + 1, moderation_status = CASE WHEN report_count + 1 >= 10 THEN 'review' ELSE moderation_status END WHERE id = ?").run(id); return this.getWorldbookEntry(id); },
-    reactWorldbook(id, userId, reaction) {
-      const now = new Date().toISOString();
-      try {
-        db.prepare('INSERT INTO worldbook_reactions (entry_id, user_id, reaction, created_at) VALUES (?, ?, ?, ?)').run(id, userId, reaction, now);
-      } catch (error) {
-        if (error.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' || error.code === 'SQLITE_CONSTRAINT_UNIQUE') return { kind: 'duplicate' };
-        throw error;
+    pageWorldbookEntries: db.transaction(({ limit = 10, offset = 0, viewerId, ...filters }) => {
+      const { count, select, params } = worldbookQuery(filters);
+      const { total } = db.prepare(count).get(params);
+      const rows = db.prepare(`${select} LIMIT @limit OFFSET @offset`).all({ ...params, limit, offset });
+      if (filters.module === 'workshop') {
+        return { total, items: workshop.describe(rows, viewerId), limit, offset, creator: creators.getCreator(viewerId) };
       }
-      const column = reaction === 'like' ? 'like_count' : 'report_count';
-      const update = reaction === 'report'
-        ? 'UPDATE worldbook_entries SET report_count = report_count + 1, moderation_status = CASE WHEN report_count + 1 >= 10 THEN \'review\' ELSE moderation_status END WHERE id = ?'
-        : 'UPDATE worldbook_entries SET like_count = like_count + 1 WHERE id = ?';
-      db.prepare(update).run(id);
-      return { kind: 'accepted', item: this.getWorldbookEntry(id) };
-    },
+      return { total, items: rows.map(entryRow), limit, offset };
+    }),
+    getCreator: creators.getCreator,
+    equipTitle: creators.equipTitle,
+    setPoints: points.set,
+    redeemPoints: points.redeem,
+    refundPoints: points.refund,
+    pageDefaultItems: defaultItems.page,
+    publishDefaultItem: defaultItems.publish,
+    collectWorkshopEntry: workshop.collect,
+    saveWorkshopEntry: workshop.save,
+    incrementWorldbookDownload: workshop.download,
+    reactWorldbook: workshop.react,
     listWorldbookReactions(id) {
       return db.prepare(`SELECT r.reaction, r.created_at, u.id AS user_id, u.username
         FROM worldbook_reactions r JOIN users u ON u.id = r.user_id
@@ -260,8 +407,7 @@ export function createRepository(db, reportLimit = 5) {
         .map(row => ({ reaction: row.reaction, userId: row.user_id, username: row.username, createdAt: row.created_at }));
     },
     listChatMessages({ since = '' } = {}) {
-      return db.prepare(`SELECT m.*, u.username, u.chat_active_at, u.role AS author_role, u.chat_muted_until
-        FROM chat_messages m JOIN users u ON u.id = m.user_id
+      return db.prepare(`${chatSelect}
         WHERE m.status = 'published' AND (? = '' OR m.created_at > ?)
         ORDER BY m.created_at DESC, m.rowid DESC LIMIT 200`).all(since, since).reverse().map(chatRow);
     },
@@ -275,8 +421,7 @@ export function createRepository(db, reportLimit = 5) {
     },
     listAdminChatMessages({ query = '', status = 'all', limit = 50, offset = 0 } = {}) {
       const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
-      return db.prepare(`SELECT m.*, u.username, u.chat_active_at, u.role AS author_role, u.chat_muted_until
-        FROM chat_messages m JOIN users u ON u.id = m.user_id
+      return db.prepare(`${chatSelect}
         WHERE (? = '' OR m.content LIKE ? OR u.username LIKE ?)
           AND (? = 'all' OR m.status = ?)
         ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`).all(query, `%${query}%`, `%${query}%`, status, status, safeLimit, offset).map(adminChatRow);
@@ -287,12 +432,19 @@ export function createRepository(db, reportLimit = 5) {
     deleteChatMessage(id) { return db.prepare('DELETE FROM chat_messages WHERE id = ?').run(id).changes > 0; },
     createChatMessage(message) {
       const insert = db.transaction(() => {
-        db.prepare(`INSERT INTO chat_messages (id, user_id, content, created_at, updated_at)
-          VALUES (@id, @userId, @content, @createdAt, @updatedAt)`).run(message);
+        const sender = chatSender.get(message.userId);
+        const anonymous = message.anonymous === true;
+        db.prepare(`INSERT INTO chat_messages (id, user_id, content, created_at, updated_at,
+          anonymous_number, sender_name, sender_title, persona, world, terminal)
+          VALUES (@id, @userId, @content, @createdAt, @updatedAt, @number, @sender, @title, @persona, @world, @terminal)`)
+          .run({ ...message, number: anonymous ? String(randomInt(100, 1000)) : '',
+            sender: anonymous ? '' : sender.username, title: anonymous ? '' : equippedTitle(sender),
+            persona: anonymous ? '' : message.persona || '', world: anonymous ? '' : message.world || '',
+            terminal: anonymous ? '' : terminalFor(message.userId) });
         db.prepare('UPDATE users SET chat_sent_at = ?, chat_active_at = ? WHERE id = ?').run(message.createdAt, message.createdAt, message.userId);
       });
       insert();
-      return chatRow(db.prepare(`SELECT m.*, u.username FROM chat_messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`).get(message.id));
+      return chatRow(chatById.get(message.id));
     },
     sendChatMessage(message) {
       return db.transaction(() => {
@@ -316,7 +468,7 @@ export function createRepository(db, reportLimit = 5) {
       }
       const column = reaction === 'like' ? 'like_count' : 'dislike_count';
       db.prepare(`UPDATE chat_messages SET ${column} = ${column} + 1, status = CASE WHEN dislike_count + ${reaction === 'dislike' ? 1 : 0} > 10 THEN 'hidden' ELSE status END, updated_at = ? WHERE id = ?`).run(new Date().toISOString(), id);
-      const updated = db.prepare(`SELECT m.*, u.username FROM chat_messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`).get(id);
+      const updated = chatById.get(id);
       return { kind: 'accepted', hidden: updated.status === 'hidden', message: chatRow(updated) };
     },
     updateWorldbookStats(id, stats) {
@@ -337,14 +489,23 @@ export function createRepository(db, reportLimit = 5) {
       let idToUse = target?.id || `${source.id}-${module}`;
       const idCollision = db.prepare('SELECT id FROM worldbook_entries WHERE id = ?').get(idToUse);
       if (idCollision && !target) idToUse = `${source.id}-${module}-${Date.now()}`;
-      db.prepare(`INSERT INTO worldbook_entries (id,module,worldbook_name,uid,name,content,category,strategy_json,position_json,enabled,author_id,created_at,updated_at,moderation_status,download_count,like_count,report_count)
-        VALUES (@id,@module,@worldbookName,@uid,@name,@content,@category,@strategyJson,@positionJson,@enabled,@authorId,@createdAt,@updatedAt,@moderationStatus,@downloadCount,@likeCount,@reportCount)
-        ON CONFLICT(id) DO UPDATE SET module=excluded.module,worldbook_name=excluded.worldbook_name,uid=excluded.uid,name=excluded.name,content=excluded.content,category=excluded.category,strategy_json=excluded.strategy_json,position_json=excluded.position_json,enabled=excluded.enabled,author_id=excluded.author_id,updated_at=excluded.updated_at,moderation_status=excluded.moderation_status`).run({ id: idToUse, module, worldbookName: source.worldbook_name, uid: source.uid, name: source.name, content: source.content, category: source.category, strategyJson: source.strategy_json, positionJson: source.position_json, enabled: source.enabled, authorId: source.author_id, createdAt: source.created_at, updatedAt: new Date().toISOString(), moderationStatus, downloadCount: source.download_count || 0, likeCount: source.like_count || 0, reportCount: source.report_count || 0 });
+      db.prepare(`INSERT INTO worldbook_entries (id,module,worldbook_name,uid,name,content,category,strategy_json,position_json,
+          enabled,author_id,created_at,updated_at,moderation_status,download_count,like_count,dislike_count,report_count)
+        VALUES (@id,@module,@worldbook_name,@uid,@name,@content,@category,@strategy_json,@position_json,
+          @enabled,@author_id,@created_at,@updated_at,@moderation_status,@download_count,@like_count,@dislike_count,@report_count)
+        ON CONFLICT(id) DO UPDATE SET module=excluded.module,worldbook_name=excluded.worldbook_name,uid=excluded.uid,
+          name=excluded.name,content=excluded.content,category=excluded.category,strategy_json=excluded.strategy_json,
+          position_json=excluded.position_json,enabled=excluded.enabled,author_id=excluded.author_id,
+          updated_at=excluded.updated_at,moderation_status=excluded.moderation_status`)
+        .run({ ...source, id: idToUse, module, updated_at: entryTimestamp(target?.updated_at), moderation_status: moderationStatus });
       return { kind: 'ok', item: this.getWorldbookEntry(idToUse) };
     },
     getWorldbookEntry(id) { const row = db.prepare('SELECT * FROM worldbook_entries WHERE id = ?').get(id); return row ? entryRow(row) : null; },
     findWorldbookByName(module, name) { const row = db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND name = ? LIMIT 1').get(module, name); return row ? entryRow(row) : null; },
-    deleteWorldbookEntry(id) { return db.prepare('DELETE FROM worldbook_entries WHERE id = ?').run(id).changes > 0; },
+    deleteWorldbookEntry(id, module = null, authorId = null) {
+      return db.prepare(`DELETE FROM worldbook_entries WHERE id = @id AND (@module IS NULL OR module = @module)
+        AND (@authorId IS NULL OR author_id = @authorId)`).run({ id, module, authorId }).changes > 0;
+    },
     create(item) {
       insertItem.run(item);
       return this.get(item.id);

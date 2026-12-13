@@ -4,15 +4,12 @@
 
 ## 当前功能
 
-- 严格验证 `arcadia-item` v1 JSON；
-- 验证七个分类和十个标准内容标签；
-- 拒绝未知字段、危险脚本内容和超大请求；
-- 条目列表、搜索、分类筛选、分页、详情和上传；
-- 举报去重；同一来源对同一条目只能计数一次；
-- 达到 5 个有效举报后自动隐藏，数据库保留记录供以后审核；
+- 旧版 `/api/items`：校验 `arcadia-item` v1 的八个分类和十个内容标签，支持上传、查询、分页与按来源去重举报，5 次有效举报后隐藏；
+- 普通工坊：v2 商品标签和品质筛选、作者编辑、赞踩举报、收录快照、积分及创作者称号；
+- 基础道具：管理员发布独立的 v2 商品目录，登录玩家可分批拉取，用于更新酒馆本地的系统默认世界书；
 - `/admin` v2 管理网站，支持桌面侧栏与手机底部导航，所有静态资源均由本服务提供；
 - 用户注册和登录；管理员可通过接口管理用户角色；
-- 世界书本体与创意工坊两个模块的条目同步接口，保存蓝绿灯策略、触发词、顺序和完整内容；
+- 世界书本体与普通工坊保留原条目同步接口，基础道具接口不接收世界书策略和原始内容；
 - SQLite WAL 模式，适合单机轻量服务。
 
 ## 本地启动
@@ -54,7 +51,7 @@ pm2 stop arcadia-item-workshop-v2
 3. 在 `server` 目录复制 `.env.example` 为 `.env`。首次启动前设置独立的 `ADMIN_PASSWORD`、`SESSION_SECRET`，按下文选择酒馆来源策略。不要提交 `.env`。
 4. 在 `server` 目录执行 `npm install --omit=dev`。用上面的 PM2 配置，或在宝塔 PM2 管理器单独添加 `arcadia-item-workshop-v2`，启动文件 `src/server.js`，运行目录为 `server`，确保该用户可以写入 `data`。
 5. 在服务器本机验证健康接口。为 v2 设置独立的 HTTPS 域名，反向代理到 `http://127.0.0.1:9191`，不需要对公网开放 9191。客户端填写 HTTPS 地址。
-6. 更新时在 v2 仓库运行 `git pull --ff-only origin main`，按需更新依赖，仅重启 v2 进程并检查健康接口。
+6. 更新前先按下方说明备份现有 v2 数据库，再在 v2 仓库运行 `git pull --ff-only origin main`，按需更新依赖，仅重启 v2 进程并检查健康接口。
 
 管理网站仅通过受信任的 HTTPS 入口访问。`/admin` 显示 7/30 天注册与留言趋势、最近注册和待审核统计；`/admin/users` 支持搜索、封禁和权限管理；`/admin/content` 编辑世界书、工坊与审核队列；`/admin/chat` 管理留言与禁言。管理网站使用同源 HttpOnly Cookie，不依赖酒馆前端。
 
@@ -86,17 +83,63 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - `DIRECT_TLS_CERT`：PEM 证书链的绝对路径。证书必须受玩家浏览器信任，且 SAN 包含客户端实际访问的公网 IP，不是仅签给域名的证书。
 - `DIRECT_TLS_KEY`：对应私钥的绝对路径，仅授权服务运行用户读取。证书和私钥放在仓库外，续期后重启 v2 加载新证书。
 
-该监听与本机 HTTP 入口共用 `PORT`（默认 9191），只允许 `/api/health` 和 `/api/auth/` 下的 `register`、`login`、`me`、`logout`，仅使用 Bearer，不接受代理头或后台 Cookie。先确认本机监听正确，再单独放行该接口的 TCP 端口，从外部使用 `curl -fsS https://<公网IPv4>:9191/api/health` 验证证书和服务名称。不要开放管理用的 HTTP 监听，勿关闭证书校验。直连时客户端网络工具可看到目标 IP。
+该监听与本机 HTTP 入口共用 `PORT`（默认 9191），只允许 `/api/health` 和 `/api/auth/` 下的 `register`、`login`、`me`、`title`、`points`、`redeem`、`refund`、`logout`，仅使用 Bearer，不接受代理头或后台 Cookie。工坊和基础道具均通过正常 HTTPS 反代入口访问。先确认本机监听正确，再单独放行该接口的 TCP 端口，从外部使用 `curl -fsS https://<公网IPv4>:9191/api/health` 验证证书和服务名称。不要开放管理用的 HTTP 监听，勿关闭证书校验。直连时客户端网络工具可看到目标 IP。
 
-数据库文件和 WAL 文件需要一起备份；备份前建议短暂停止 Node 服务。
+### 升级与备份
+
+**新版首次启动前备份实际 `DATABASE_PATH` 指向的整库**（默认 `server/data/workshop-v2.sqlite`）。建议先停止所有写入该库的进程，再将主文件和仍存在的同名 `-wal`、`-shm` 文件一起复制到独立备份目录，确认副本可恢复。不要在服务写入时单独复制主文件，也不要把不同时间的主文件和 WAL 混用。回滚数据库前先停服，恢复同一批备份并使用匹配的服务版本。
+
+沿用已有 v2 库；启动时自动迁移工坊索引、互动、称号、积分和收录数据，并在独立事务中创建 `default_items`（商品）与 `default_item_catalog`（目录版本）。无需手工删表、重建库或从普通工坊导入。新目录初始为空，重复启动不会清空目录或重置版本。玩家更新前也应备份本地世界书。
 
 ## API
+
+### 健康检查与旧版条目
 
 - `GET /api/health`
 - `GET /api/items?q=关键词&category=武器&limit=30&offset=0`
 - `GET /api/items/:id`
 - `POST /api/items`
 - `POST /api/items/:id/report`，请求体：`{"reason":"举报理由"}`
+
+### 普通工坊与账号
+
+以下接口沿用现有账号登录和封禁检查。酒馆使用 `POST /api/auth/login` 返回的 `token`，请求头为 `Authorization: Bearer <token>`。普通工坊根路径为 `/api/worldbook/workshop`，与主世界书 `/api/worldbook` 分开。
+
+- **浏览**：`GET /api/worldbook/workshop?tag=魔法&tag=记忆&match=all&quality=稀有&limit=20&offset=0`。`tag` 可重复，默认要求全部命中，`match=any` 表示任一命中。支持 `q`（名称、作者、标签）、`worldbook`、`category`、`author`、`authorId`、`mine=1`（自己发布及待审的作品）。先筛选计数再分页，`limit` 可取 10、20、50，默认 10；`sort` 可取 `newest`、`oldest`、`downloads_desc`、`downloads_asc`、`likes_desc`、`likes_asc`。响应含 `items`、`total`、`limit`、`offset`、`creator`，条目含 `myVote`、`owned`、`authorTitle`。
+- **发布和修改**：向根路径 POST 条目，`content` 是字符串，v2 商品使用 JSON 字符串，`meta.tags` 最多 20 个不重复的固定标签，`item.quality` 须为八档品质之一；保留历史文本兼容。新建建议传 `createOnly: true`，修改须为原作者，带回 `id`、`uid`、`worldbookName` 及 `ifUpdatedAt: 原 updatedAt`，冲突返回 409。仅原作者可 `DELETE /api/worldbook/workshop/:id`。
+- **互动**：`POST /api/worldbook/workshop/:id/like`、`/dislike` 同选取消、异选切换；`/report` 每账号一次，累计 10 次转入待审。`/download` 统计下载，独立收录人数按用户去重。
+- **收录**：`POST /api/worldbook/workshop/:id/collect` 提交 `{free, expectedPrice, ifUpdatedAt}`，`free` 为布尔值。首次收录检查上架状态、版本和 `meta.point_price`，付费收录与扣分、保存快照、计数在同一事务内完成；余额不足返回 402，版本或价格变化返回 409。重复收录返回原快照和 `alreadyOwned: true`，不重复扣分，即使原作修改或删除也不覆盖快照。
+- **积分和称号**：`GET /api/auth/me` 返回当前账号的 `points` 和 `creator`。`POST /api/auth/points` 设置本人积分（0 至 999999999），`/api/auth/redeem` 提交 `{operationId, price}`，`/api/auth/refund` 提交 `{operationId}`，同账号按 32 位十六进制操作号幂等处理。`POST /api/auth/title` 以 `{title}` 佩戴已解锁称号。作品数、点赞、下载和去重收录人数按已发布作品统计；公开留言保留发布时的身份快照，匿名留言不公开账号信息。
+
+### 基础道具目录
+
+**读取**：`GET /api/default-items?limit=50&offset=0` 需要登录。返回 `{items, total, limit, offset, version}`，`items` 中每个元素直接是 `arcadia-item` v2 商品包，不是条目包装或 JSON 字符串。服务端固定每页最多 50 个，按 `meta.id` 升序排列，改名不影响顺序。`offset` 从 0 开始，越界返回空数组。`version` 是整个目录的非负整数，与单件的 `meta.revision`、格式版本 `version: 2` 不同。
+
+酒馆同步时按 `offset=0,50,100,...` 取齐 `total` 个包。每页的数据、总数和版本来自同一读事务；跨页发现版本变化应丢弃本轮结果，从第一页重新获取。拉取失败或校验不通过时保留本地原书。客户端依据商品包生成系统默认世界书条目，不应覆盖私人收录或已购兑换权。
+
+**发布**：`POST /api/default-items`，仅当前数据库角色为 `admin` 的账号可发布。酒馆可以用同一个后台管理员账号正常登录，跨域使用 Bearer，同源也可复用后台 Cookie。请求只接受 `item` 和 `expectedRevision`，例如：
+
+```json
+{
+  "expectedRevision": 0,
+  "item": {
+    "format": "arcadia-item",
+    "version": 2,
+    "meta": {
+      "id": "base.echo-stone", "revision": 1, "world": "浮岛", "category": "道具",
+      "tags": ["魔法", "记忆"], "point_price": 0, "redeem_price": 12
+    },
+    "item": { "item_name": "回音石", "item_type": "道具", "quantity": 1, "unit": "枚", "quality": "非凡", "effect": ["回放声音"] },
+    "lore": { "keywords": ["回音"], "usage": "握在手心" },
+    "display": { "summary": "记录沿途的声音" }
+  }
+}
+```
+
+- 新建用 `expectedRevision: 0`、`meta.revision: 1`。更新保留 `meta.id`，传入当前修订号 `n` 和新修订号 `n+1`。可改名；去掉首尾空白后的名称在基础目录内唯一。发布不会写入普通工坊、主世界书或收录表。
+- `meta.id` 为 1 至 96 个英文字母、数字、下划线、点或短横线。`meta.point_price` 必须为数字 0，`redeem_price` 必填且为 0 至 999999999 的整数。标签和品质使用 `src/workshop-vocabulary.js` 的固定词库，数量为 1 至 9999 的整数；装备、饰品或指定部位的商品必须有非空部位且数量为 1。
+- 仅接受规定字段和单行纯文本。`effect` 和 `keywords` 各最多 12 项，每项分别最多 220、40 个字符；效果不含分号，名称和关键词不可用 `/` 开头。拒绝自定义字段、模板宏、HTML、原始 `content`、`strategy`、`position` 等。序列化商品包长度上限 20000，HTTP 请求体上限 128 KiB。
+- 成功返回 HTTP 200 和 `{item, version}`，`item.meta.author` 由服务器写为本次发布者的当前用户名。商品写入和目录版本加一在同一事务中完成。结构错误返回 400，未登录 401，禁止访问或非管理员写入 403，过期、跳号、重复创建或同名冲突 409；失败不增加版本。
 
 ## 聊天与管理
 
@@ -114,7 +157,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - 数据库和 HTTP 测试：安装依赖后执行 `npm test`；推荐使用 Node.js 22，原生 SQLite 模块必须与运行时版本匹配。
 - 可选浏览器回归测试：准备 Playwright 和 Chromium 后执行 `npm run test:ui`（`scripts/admin-ui-check.cjs`）。可用 `PLAYWRIGHT_MODULE` 指定已有 Playwright 模块路径，用 `PLAYWRIGHT_CHANNEL=msedge` 使用已安装的 Edge。测试启动回环地址上的临时服务和内存数据库，覆盖管理网站四个页面及移动布局，不访问线上服务。截图默认保存在系统临时目录的 `arcadia-admin-ui`，可通过 `ADMIN_SCREENSHOT_DIR` 覆盖。
 
-标准上传样例位于 `test/example-item.json`。服务启动后可以测试：
+旧版 v1 上传样例位于 `test/example-item.json`。服务启动后可以测试：
 
 ```bash
 curl -X POST https://你的域名/api/items \

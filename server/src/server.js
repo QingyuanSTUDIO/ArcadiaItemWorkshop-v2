@@ -7,10 +7,14 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CATEGORIES, ValidationError, validateItem, validateReport } from './validation.js';
 import { createRepository, openDatabase } from './database.js';
+import { entryTimestamp } from './workshop.js';
+import { MAX_POINTS } from './points.js';
+import { WORKSHOP_TAGS, validateWorkshopContent } from './workshop-vocabulary.js';
 import { bannableIp, requestNetwork } from './network.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-loadEnvFile(path.join(ROOT, '.env'));
+// HTTP tests supply their own configuration and must not read local service settings.
+if (!process.env.NODE_TEST_CONTEXT) loadEnvFile(path.join(ROOT, '.env'));
 const PORT = parseInteger(process.env.PORT, 9191, 1, 65535);
 // v2 默认仅供本机和 HTTPS 反向代理访问。
 const HOST = process.env.HOST || '127.0.0.1';
@@ -69,6 +73,46 @@ function nonNegativeInteger(value, fallback = 0) {
   return Number.isInteger(number) && number >= 0 ? number : fallback;
 }
 
+function worldbookPage(params, module, userId) {
+  const workshop = module === 'workshop';
+  const mine = workshop && params.get('mine') === '1';
+  const tags = workshop ? [...new Set(params.getAll('tag').map(tag => tag.trim().toLowerCase()).filter(Boolean))] : [];
+  if (tags.length > WORKSHOP_TAGS.length) throw new ValidationError(`最多筛选 ${WORKSHOP_TAGS.length} 个标签`);
+  const requestedLimit = Number(params.get('limit'));
+  const page = repository.pageWorldbookEntries({
+    module, viewerId: userId, worldbookName: params.get('worldbook'), category: params.get('category'),
+    query: (params.get('q') || '').trim().slice(0, 100), sort: params.get('sort'),
+    authorId: mine ? userId : params.get('authorId'), author: params.get('author')?.trim(), includeReview: mine,
+    tags, match: params.get('match'), quality: workshop ? params.get('quality')?.trim() : '',
+    limit: workshop && [10, 20, 50].includes(requestedLimit) ? requestedLimit : 10,
+    offset: parseInteger(params.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER),
+  });
+  return workshop ? { ...page, tagFilter: true, multiTag: true, qualityFilter: true } : page;
+}
+
+function saveWorkshop(req, res, body, authorId) {
+  const name = String(body.name || '').trim();
+  if (!name || name.length > 200) throw new ValidationError('条目名称需为 1 至 200 个字符');
+  if (body.createOnly !== undefined && typeof body.createOnly !== 'boolean') throw new ValidationError('createOnly 必须为布尔值');
+  if (body.content != null && typeof body.content !== 'string') throw new ValidationError('content 必须为字符串');
+  const content = body.content || '';
+  validateWorkshopContent(content);
+  const result = repository.saveWorkshopEntry({
+    id: body.id ? String(body.id) : '', uid: body.uid == null ? undefined : String(body.uid),
+    worldbookName: body.worldbookName == null ? undefined : String(body.worldbookName),
+    createOnly: body.createOnly === true, ifUpdatedAt: body.ifUpdatedAt, name, content,
+    category: body.category || '商品', authorId, enabled: body.enabled === false ? 0 : 1,
+    strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}),
+    createdAt: String(body.createdAt || new Date().toISOString()),
+  });
+  if (result.kind === 'missing') return send(req, res, 404, { error: '创意工坊条目不存在，请刷新' });
+  if (result.kind === 'forbidden') return send(req, res, 403, { error: '只能修改自己发布的创意工坊条目' });
+  if (result.kind === 'reserved') return send(req, res, 409, { error: '主世界书中已有同名条目，不允许上传' });
+  if (result.kind === 'duplicate') return send(req, res, 409, { error: '已有同名条目，请更换名称' });
+  if (result.kind === 'conflict') return send(req, res, 409, { error: '条目版本或标识不一致，请刷新后重试' });
+  return send(req, res, 201, { item: result.item });
+}
+
 function validateChatContent(value) {
   if (typeof value !== 'string') throw new ValidationError('留言内容必须是字符串');
   const content = value.trim();
@@ -78,6 +122,18 @@ function validateChatContent(value) {
     throw new ValidationError('留言内容包含不允许的可执行内容');
   }
   return content;
+}
+
+function chatIdentity(body) {
+  if (body.anonymous !== undefined && typeof body.anonymous !== 'boolean') throw new ValidationError('anonymous 必须为布尔值');
+  if (body.anonymous) return { anonymous: true };
+  const field = value => {
+    if (value === undefined || (typeof value === 'string' && !value.trim())) return '';
+    const text = validateChatContent(value);
+    if (text.length > 80 || /[\r\n]/.test(text)) throw new ValidationError('角色和世界须为不超过 80 个字符的单行文本');
+    return text;
+  };
+  return { anonymous: false, persona: field(body.persona), world: field(body.world) };
 }
 
 function chatMuteUntil(value) {
@@ -241,7 +297,9 @@ const adminFiles = new Map([
   ['landscape.png', 'image/png'], ['crest.png', 'image/png'], ['portraits.png', 'image/png'],
 ]);
 
-const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/logout']);
+const accountProfile = user => ({ ...user, creator: repository.getCreator(user.id) });
+const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/title',
+  '/api/auth/points', '/api/auth/redeem', '/api/auth/refund', '/api/auth/logout']);
 async function handle(req, res, direct = false) {
   req.network = requestNetwork(req, { allowedOrigins, trustProxy: !direct && trustProxy });
   if (direct) req.network.allowCookie = false;
@@ -273,7 +331,8 @@ async function handle(req, res, direct = false) {
       if (adminLogin && !isAdminUser(account)) return send(req, res, 403, { error: '该账号不是管理员' });
       const token = issueSession(account);
       recordClientIp(req, account);
-      return send(req, res, 200, { ...(adminLogin ? { ok: true } : {}), token, user: repository.getUser(account.id) }, sessionCookie(req, token));
+      const user = repository.getUser(account.id);
+      return send(req, res, 200, { ...(adminLogin ? { ok: true } : {}), token, user: adminLogin ? user : accountProfile(user) }, sessionCookie(req, token));
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/register') {
       const ipBan = banError(req); if (ipBan) return send(req, res, 403, ipBan);
@@ -288,7 +347,38 @@ async function handle(req, res, direct = false) {
       const user = currentUser(req);
       const ban = user && banError(req, user); if (ban) return send(req, res, 403, ban);
       if (user) recordClientIp(req, user);
-      return user ? send(req, res, 200, { user }) : send(req, res, 401, { error: '未登录' });
+      return user ? send(req, res, 200, { user: accountProfile(user) }) : send(req, res, 401, { error: '未登录' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/title') {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      const body = await readBody(req);
+      if (typeof body?.title !== 'string' || !body.title.trim()) throw new ValidationError('请选择称号');
+      if (!repository.equipTitle(user.id, body.title.trim())) return send(req, res, 403, { error: '该称号尚未解锁或不可佩戴' });
+      return send(req, res, 200, { user: accountProfile(repository.getUser(user.id)) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/points') {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      const points = (await readBody(req))?.points;
+      if (!Number.isSafeInteger(points) || points < 0 || points > MAX_POINTS) {
+        throw new ValidationError(`积分必须为 0 至 ${MAX_POINTS} 的整数`);
+      }
+      repository.setPoints(user.id, points);
+      return send(req, res, 200, { user: accountProfile(repository.getUser(user.id)) });
+    }
+    if (req.method === 'POST' && (url.pathname === '/api/auth/redeem' || url.pathname === '/api/auth/refund')) {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      const body = await readBody(req);
+      if (typeof body?.operationId !== 'string' || !/^[a-f0-9]{32}$/i.test(body.operationId)) {
+        throw new ValidationError('operationId 必须是 32 位十六进制字符串');
+      }
+      const operationId = body.operationId.toLowerCase();
+      const redeem = url.pathname === '/api/auth/redeem';
+      if (redeem && (!Number.isSafeInteger(body.price) || body.price < 0)) throw new ValidationError('price 必须为非负整数');
+      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price) : repository.refundPoints(user.id, operationId);
+      if (result.kind === 'missing') return send(req, res, 404, { error: '找不到本人的兑换记录' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '操作编号对应的价格不一致' });
+      if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
+      return send(req, res, 200, result);
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
       sessions.delete(authToken(req));
@@ -408,10 +498,11 @@ async function handle(req, res, direct = false) {
         if (sameName && sameName.id !== body.id) return send(req, res, 409, { error: '已有同名条目，请更换名称' });
         const entry = { id: existing?.id || crypto.randomUUID(), module, name,
           worldbookName: String(body.worldbookName || ''), uid: String(body.uid || existing?.uid || crypto.randomUUID()),
-          content: String(body.content || '').slice(0, 20000), category: body.category || '商品',
+          content: module === 'workshop' ? String(body.content || '') : String(body.content || '').slice(0, 20000),
+          category: body.category || '商品',
           strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}),
           enabled: body.enabled === false ? 0 : 1, authorId: existing ? existing.authorId : admin.id,
-          createdAt: existing?.createdAt || now, updatedAt: now };
+          createdAt: existing?.createdAt || now, updatedAt: entryTimestamp(existing?.updatedAt) };
         let item = repository.saveAdminEntry(entry);
         if (!item) return send(req, res, 409, { error: '该世界书中已存在此 UID' });
         if (item && (body.downloadCount !== undefined || body.likeCount !== undefined || body.reportCount !== undefined)) {
@@ -449,51 +540,75 @@ async function handle(req, res, direct = false) {
       }
       return send(req, res, 404, { error: '管理员接口不存在' });
     }
-    if (url.pathname.startsWith('/api/worldbook')) {
+    if (url.pathname === '/api/default-items' && (req.method === 'GET' || req.method === 'POST')) {
       const user = requireUserWithBan(req, res); if (!user) return;
-      const module = url.pathname.startsWith('/api/worldbook/workshop') ? 'workshop' : 'worldbook';
       if (req.method === 'GET') {
-        const mine = module === 'workshop' && url.searchParams.get('mine') === '1';
-        const allItems = repository.listWorldbookEntries({ module, worldbookName: url.searchParams.get('worldbook') || '', category: url.searchParams.get('category') || '', query: (url.searchParams.get('q') || '').trim().slice(0, 100), sort: url.searchParams.get('sort') || 'newest', authorId: mine ? user.id : '', includeReview: mine });
-        const limit = 10;
-        const offset = Math.max(0, Number.parseInt(url.searchParams.get('offset') || '0', 10) || 0);
-        return send(req, res, 200, { total: allItems.length, limit, offset, items: allItems.slice(offset, offset + limit) });
+        const offset = parseInteger(url.searchParams.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER);
+        return send(req, res, 200, repository.pageDefaultItems(offset));
       }
-      if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'worldbook' && parts[2] === 'workshop' && parts[4] === 'download') {
-        const item = repository.incrementWorldbookDownload(decodePathPart(parts[3]));
-        return item ? send(req, res, 200, { item }) : send(req, res, 404, { error: '创意工坊条目不存在' });
+      if (!isAdminUser(user)) return send(req, res, 403, { error: '仅管理员可发布基础道具' });
+      const result = repository.publishDefaultItem(user.id, await readBody(req));
+      if (result.kind === 'forbidden') return send(req, res, 403, { error: '仅管理员可发布基础道具' });
+      if (result.kind === 'duplicate') return send(req, res, 409, { error: '基础道具已有同名商品，请更换名称' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '基础道具修订号不一致，请刷新后重试' });
+      return send(req, res, 200, result);
+    }
+    if (parts[0] === 'api' && parts[1] === 'worldbook') {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      const module = parts[2] === 'workshop' ? 'workshop' : 'worldbook';
+      if (req.method === 'GET') {
+        return send(req, res, 200, worldbookPage(url.searchParams, module, user.id));
       }
-      if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'worldbook' && parts[2] === 'workshop' && (parts[4] === 'like' || parts[4] === 'report')) {
+      if (req.method === 'POST' && module === 'workshop' && parts.length === 5) {
         const id = decodePathPart(parts[3]);
-        const existing = repository.getWorldbookEntry(id);
-        if (!existing || existing.module !== 'workshop') return send(req, res, 404, { error: '创意工坊条目不存在' });
+        if (parts[4] === 'collect') {
+          const body = await readBody(req);
+          if (typeof body?.free !== 'boolean' || !Number.isSafeInteger(body.expectedPrice) || body.expectedPrice < 0 ||
+              typeof body.ifUpdatedAt !== 'string' || !body.ifUpdatedAt) {
+            throw new ValidationError('收录需要布尔值 free、非负整数 expectedPrice 和版本 ifUpdatedAt');
+          }
+          const result = repository.collectWorkshopEntry(id, user.id, body);
+          if (result.kind === 'missing') return send(req, res, 404, { error: '创意工坊条目不存在或未发布' });
+          if (result.kind === 'invalid') return send(req, res, 400, { error: '只能收录含有效积分价格的单个 v2 商品' });
+          if (result.kind === 'conflict') return send(req, res, 409, { error: '商品价格或版本已变更，请刷新后重试' });
+          if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
+          return send(req, res, 200, result);
+        }
+        if (parts[4] === 'download') {
+          const item = repository.incrementWorldbookDownload(id, user.id);
+          return item ? send(req, res, 200, { item }) : send(req, res, 404, { error: '创意工坊条目不存在' });
+        }
+        if (!['like', 'dislike', 'report'].includes(parts[4])) return send(req, res, 404, { error: '工坊接口不存在' });
         const result = repository.reactWorldbook(id, user.id, parts[4]);
-        if (result.kind === 'duplicate') return send(req, res, 409, { error: parts[4] === 'like' ? '你已经赞过这个条目' : '你已经踩过这个条目' });
+        if (result.kind === 'missing') return send(req, res, 404, { error: '创意工坊条目不存在' });
+        if (result.kind === 'duplicate') return send(req, res, 409, { error: '你已经举报过这个条目' });
         return send(req, res, 200, { item: result.item });
       }
       if (module === 'worldbook' && !isAdminUser(user)) return send(req, res, 403, { error: '世界书本体仅管理员可修改' });
-      if (req.method === 'POST') {
+      if (req.method === 'POST' && (module === 'worldbook' || parts.length === 3)) {
         const body = await readBody(req); const now = new Date().toISOString();
-        if (body.id) {
-          const existing = repository.getWorldbookEntry(body.id);
-          if (existing && module === 'workshop' && existing.authorId !== user.id && !isAdminUser(user)) return send(req, res, 403, { error: '只能修改自己发布的创意工坊条目' });
-        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ValidationError('请求体必须是对象');
         if (!CATEGORIES.includes(body.category || '商品')) throw new ValidationError('category 不是允许的分类');
-        const sameName = repository.findWorldbookByName(module, String(body.name || '').trim());
-        if (module === 'workshop' && repository.findWorldbookByName('worldbook', String(body.name || '').trim())) {
-          return send(req, res, 409, { error: `创意工坊条目名称“${body.name}”已存在于主世界书，不允许上传` });
+        if (module === 'workshop') return saveWorkshop(req, res, body, user.id);
+        if (body.id && repository.getWorldbookEntry(String(body.id))?.module === 'workshop') {
+          return send(req, res, 409, { error: '条目不属于世界书本体' });
         }
+        const sameName = repository.findWorldbookByName(module, String(body.name || '').trim());
         if (sameName && sameName.id !== body.id && sameName.authorId !== user.id) return send(req, res, 409, { error: `条目名称“${body.name}”已存在，上传者不同，不允许覆盖` });
         const entryId = sameName && sameName.id !== body.id && sameName.authorId === user.id ? sameName.id : (body.id || crypto.randomUUID());
-        const entry = repository.upsertWorldbookEntry({ id: entryId, module, worldbookName: String(body.worldbookName || ''), uid: String(body.uid || sameName?.uid || crypto.randomUUID()), name: String(body.name || '').slice(0, 200), content: String(body.content || '').slice(0, 20000), category: body.category || '商品', strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}), enabled: body.enabled === false ? 0 : 1, authorId: sameName?.authorId === user.id ? user.id : user.id, createdAt: body.createdAt || sameName?.createdAt || now, updatedAt: now });
+        const entry = repository.upsertWorldbookEntry({ id: entryId, module, worldbookName: String(body.worldbookName || ''),
+          uid: String(body.uid || sameName?.uid || crypto.randomUUID()), name: String(body.name || '').slice(0, 200),
+          content: String(body.content || '').slice(0, 20000), category: body.category || '商品',
+          strategyJson: JSON.stringify(body.strategy || {}), positionJson: JSON.stringify(body.position || {}),
+          enabled: body.enabled === false ? 0 : 1, authorId: user.id, createdAt: body.createdAt || sameName?.createdAt || now, updatedAt: now });
         return send(req, res, 201, { item: entry });
       }
       if (req.method === 'DELETE' && parts.length === 4) {
         const id = decodePathPart(parts[3]);
         const existing = repository.getWorldbookEntry(id);
-        if (!existing) return send(req, res, 404, { error: '条目不存在' });
-        if (module === 'workshop' && existing.authorId !== user.id && !isAdminUser(user)) return send(req, res, 403, { error: '只能删除自己上传的创意工坊条目' });
-        return send(req, res, 200, { ok: repository.deleteWorldbookEntry(id) });
+        if (!existing || existing.module !== module) return send(req, res, 404, { error: '条目不存在' });
+        if (module === 'workshop' && existing.authorId !== user.id) return send(req, res, 403, { error: '只能删除自己上传的创意工坊条目' });
+        return send(req, res, 200, { ok: repository.deleteWorldbookEntry(id, module, module === 'workshop' ? user.id : null) });
       }
     }
     if (url.pathname.startsWith('/api/chat')) {
@@ -504,13 +619,16 @@ async function handle(req, res, direct = false) {
       }
       if (req.method === 'GET' && url.pathname === '/api/chat/messages') {
         const since = String(url.searchParams.get('since') || '').slice(0, 40);
-        return send(req, res, 200, { messages: repository.listChatMessages({ since }), mutedUntil: repository.getChatMutedUntil(user.id), cooldownUntil: isAdminUser(user) ? null : repository.getChatCooldown(user.id), role: user.role, serverTime: new Date().toISOString() });
+        return send(req, res, 200, { chatIdentity: true, creator: repository.getCreator(user.id),
+          messages: repository.listChatMessages({ since }), mutedUntil: repository.getChatMutedUntil(user.id),
+          cooldownUntil: isAdminUser(user) ? null : repository.getChatCooldown(user.id), role: user.role, serverTime: new Date().toISOString() });
       }
       if (req.method === 'POST' && url.pathname === '/api/chat/messages') {
         const body = await readBody(req);
         const now = new Date().toISOString();
         const content = validateChatContent(body?.content);
-        const result = repository.sendChatMessage({ id: crypto.randomUUID(), userId: user.id, content, createdAt: now, updatedAt: now });
+        const result = repository.sendChatMessage({ id: crypto.randomUUID(), userId: user.id, content,
+          ...chatIdentity(body), createdAt: now, updatedAt: now });
         if (result.kind === 'muted') return send(req, res, 403, { error: '你已被禁言', until: result.until });
         if (result.kind === 'cooldown') return send(req, res, 429, { error: '发言冷却中', until: result.until }, { 'Retry-After': '10' });
         return send(req, res, 201, { message: result.message, cooldownUntil: isAdminUser(user) ? null : repository.getChatCooldown(user.id), serverTime: new Date().toISOString() });
