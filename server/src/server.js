@@ -322,15 +322,16 @@ function protectedAdminIps(admin, users) {
   }
   return ips;
 }
-function sendFile(res, filename, contentType) {
+function sendFile(res, filename, contentType, render) {
   try {
-    const file = fs.readFileSync(filename);
+    const file = render ? render(fs.readFileSync(filename, 'utf8')) : fs.readFileSync(filename);
     res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
     res.end(file);
   }
   catch { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('Not found'); }
 }
 
+const adminVersion = version.replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]);
 const adminFiles = new Map([
   ...['shell', 'overview', 'users', 'content', 'default-editor', 'chat', 'commission'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
   ['admin.css', 'text/css; charset=utf-8'], ['icons.svg', 'image/svg+xml'],
@@ -358,7 +359,8 @@ async function handle(req, res, direct = false) {
       const name = parts[1] || 'index';
       if (['index', 'users', 'content', 'chat', 'commission'].includes(name)) {
         res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-        return sendFile(res, path.join(ROOT, 'admin', 'console.html'), 'text/html; charset=utf-8');
+        return sendFile(res, path.join(ROOT, 'admin', 'console.html'), 'text/html; charset=utf-8',
+          html => html.replaceAll('__ARCADIA_VERSION__', () => adminVersion));
       }
       if (adminFiles.has(name)) return sendFile(res, path.join(ROOT, 'admin', name), adminFiles.get(name));
     }

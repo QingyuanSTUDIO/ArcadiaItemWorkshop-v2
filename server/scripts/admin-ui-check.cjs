@@ -9,6 +9,7 @@ const { join } = require('node:path');
 const { createServer } = require('node:net');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const builtin = require('../src/workshop-vocabulary.json');
+const { version } = require('../package.json');
 
 async function check() {
   const output = process.env.ADMIN_SCREENSHOT_DIR || join(tmpdir(),'arcadia-admin-ui');
@@ -82,16 +83,16 @@ async function check() {
             scrollTo(0, top);
           }, width < 700);
         }
-        const layout = await page.evaluate(() => ({
+        const layout = await page.evaluate(expectedVersion => ({
           width:document.documentElement.scrollWidth,
           icons:[...document.querySelectorAll('svg.ico')].filter(el=>el.getClientRects().length>0).some(el=>el.getBBox().width>0),
-          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.18'),
+          version:document.title.endsWith(expectedVersion) && [...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent===expectedVersion),
           fits:[...document.querySelectorAll(`.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button,
             #defaultDetail, .defaults #entryForm, .defaults footer, .resident-form footer, #workshopDetail, #workshopRaw,
             #workshopMeta, #workshopDetail :is(.product-facts,.product-copy,.workshop-stats,ul,pre), .workshop-actions,
             .product-form, .product-form footer`)]
             .every(el=>el.scrollWidth <= el.clientWidth+1),
-        }));
+        }), `v${version}`);
         assert.ok(layout.width<=width+1,`${name} ${width}: ${layout.width}`);
         assert.ok(layout.version && layout.icons,`${name} ${width}: version or icons missing`);
         assert.ok(layout.fits,`${name} ${width}: clipped navigation, dialog or content`);
@@ -153,7 +154,7 @@ async function check() {
     await checkChatSettings(page, click, wait, shot, base, asAdmin, get);
     await click('#logout'); await click('#yes'); await wait('#loginBtn');
     assert.deepEqual(errors,[]);
-    console.log('PASS admin v2.18 login, users, actions, overview, editor, residents, defaults, workshop, review, delisted, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
+    console.log(`PASS admin v${version} login, users, actions, overview, editor, residents, defaults, workshop, review, delisted, vocabulary, chat, announcement, cleanup, logout, responsive layouts:`,output);
   } catch(e) {
     console.error(errors,await page?.locator('[role=alert]').allTextContents());
     await page?.screenshot({path:join(output,'failure.png')}).catch(()=>{}); throw e;
@@ -935,7 +936,7 @@ async function checkVocabulary(page, click, wait, shot, base, post) {
   let current = await initial.json();
   assert.ok(Number.isSafeInteger(current.revision));
   assert.deepEqual(current, {revision:current.revision,...builtin,itemTypeFilter:true});
-  assert.match(await page.title(), /分类词库.*v2\.18/);
+  assert.equal(await page.title(), `分类词库 · 阿卡狄亚工坊 v${version}`);
   assert.equal(await page.locator('#nav [aria-current] small').textContent(), '词库');
   assert.equal(await page.locator('#add, #entryForm, #modules').count(), 0);
   await checkGroups('types', current);

@@ -133,7 +133,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 ### 健康检查与旧版条目
 
-- `GET /api/health` 返回 `ok`、`service` 和 `package.json` 中的 `version`（2.16.0）。
+- `GET /api/health` 返回 `ok`、`service` 和 `package.json` 中的 `version`，管理后台显示同一个版本。
 - `GET /api/items?q=关键词&category=武器&limit=30&offset=0`
 - `GET /api/items/:id`
 - `POST /api/items`
