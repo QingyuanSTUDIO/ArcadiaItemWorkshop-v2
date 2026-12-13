@@ -176,6 +176,62 @@ article:first-child {border-top:1px solid var(--line)}
 .actions {gap:6px}
 .actions button {font-size:13px;padding:7px 10px;min-height:34px}
 .actions .ico {width:16px;height:16px}
+#settingsView {display:grid;grid-template-columns:1.2fr 1fr;gap:clamp(24px,3vw,48px)}
+#settingsView fieldset {border:none;margin:0;padding:0;display:grid;align-content:start;gap:15px;min-inline-size:0}
+#settingsView #cleanupFields {border-left:1px solid var(--line);padding-left:clamp(24px,3vw,48px)}
+#settingsView h2 {display:flex;align-items:center;gap:9px}
+#settingsView h2 .ico {color:var(--accent);width:20px;height:20px}
+#settingsView .fields {margin:0}
+#settingsView .hint {margin-top:-6px}
+#settingsView .separated {display:grid;gap:14px;padding:20px 0 0;margin-top:6px}
+#settingsView [role=alert]:empty {display:none}
+#announcementFields .fields {grid-template-columns:1.8fr 1fr}
+#announcementLength,.chat-switch,#clearAnnouncement {margin-left:auto}
+#announcementLength {font-weight:400}
+.chat-copy {background:#f1f9f7;border-left:3px solid #5ebaaa;padding:13px 16px;border-radius:0 6px 6px 0;color:var(--ink)}
+.chat-copy>.row {color:var(--accent);font-size:13px;gap:7px;font-weight:600}
+.chat-copy .ico {width:16px;height:16px}
+.chat-copy .badge {white-space:normal;max-width:100%}
+.chat-copy strong {display:block;margin:9px 0 4px;font-size:16px}
+.chat-copy p {white-space:pre-wrap;line-height:1.7;max-height:12em;overflow:auto;margin:0}
+#publishedAnnouncement {border-top:1px solid var(--line);margin-top:0}
+#publishedAnnouncement summary {color:var(--ink);padding:14px 0}
+#publishedAnnouncement time {font-weight:400;margin:0 6px}
+#publishedAnnouncement .chat-copy {background:var(--wash);border-color:var(--edge);font-size:14px}
+#publishedAnnouncement .badge[hidden]+strong {margin-top:0}
+.chat-counts {display:grid;grid-template-columns:1fr 1fr;padding:14px 0;border-radius:6px;background:var(--wash)}
+.chat-counts div {padding:0 18px}
+.chat-counts div+div {border-left:1px solid var(--edge)}
+.chat-counts dt {display:flex;align-items:center;gap:7px;font-size:13px}
+.chat-counts .ico {width:16px;height:16px}
+.chat-counts dd {font-size:23px;line-height:1.35;font-weight:650;text-align:left;margin-top:4px}
+#publishedCount {color:var(--accent)}
+.chat-switch {cursor:pointer;color:var(--muted);font-size:13px;padding:8px 0;margin-block:-8px}
+#cleanupEnabled {appearance:none;width:40px;height:23px;padding:3px;border-radius:12px;border:0;background:#82959b}
+#cleanupEnabled::before {content:'';display:block;width:17px;height:17px;background:white;border-radius:50%}
+#cleanupEnabled:checked {background:var(--accent)}
+#cleanupEnabled:checked::before {transform:translateX(17px)}
+#cleanupChanged {color:#975719}
+#cleanupStatus {padding:11px 14px;border-radius:6px;background:var(--wash)}
+@media(max-width:925px) {
+  #settingsView {grid-template-columns:1fr}
+  #settingsView #cleanupFields {border:0;border-top:1px solid var(--line);padding:23px 0 0}
+}
+@media(max-width:740px) {
+  #settingsView :is(input,select,textarea,button,summary) {scroll-margin-bottom:calc(96px + env(safe-area-inset-bottom))}
+  #settingsView button,#settingsView select {min-height:42px}
+  #settingsView .chat-buttons {gap:7px}
+  #settingsView button {font-size:13px;gap:5px;padding:8px 10px}
+  #settingsView button .ico {width:16px;height:16px}
+  #chatTabs {justify-content:space-between;gap:8px;max-width:390px}
+}
+@media(max-width:365px) {
+  #chatTabs button {font-size:13px;white-space:nowrap}
+  #settingsView .fields {grid-template-columns:1fr 1fr}
+  #settingsView button {padding-inline:7px}
+  #settingsView .chat-buttons {gap:5px}
+  #publishedAnnouncement time {display:block;margin:4px 0}
+}
 @media(max-width:1200px) {
   :root {--rail:200px;--gutter:25px}
   aside .brand {font-size:16px;padding:0 12px;gap:7px}

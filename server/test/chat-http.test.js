@@ -14,13 +14,14 @@ test('chat HTTP authentication, cooldown, mute authorization and moderation', as
   await once(probe, 'listening');
   const port = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
-  const child = spawn(process.execPath, ['src/server.js'], {
+  const start = () => spawn(process.execPath, ['src/server.js'], {
     cwd: new URL('..', import.meta.url),
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATABASE_PATH: path.join(temp, 'test.sqlite'),
       DIRECT_HOST: '', DIRECT_TLS_CERT: '', DIRECT_TLS_KEY: '', TRUST_PROXY: 'false',
       ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'test-admin-password', SESSION_SECRET: 'test-only-secret', ALLOWED_ORIGINS: '', DEBUG_ERRORS: 'false' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let child = start();
   let logs = '';
   child.stdout.on('data', chunk => { logs += chunk; });
   child.stderr.on('data', chunk => { logs += chunk; });
@@ -50,6 +51,7 @@ test('chat HTTP authentication, cooldown, mute authorization and moderation', as
   const mute = `/api/admin/chat/users/${registered.user.id}/mute`;
   assert.equal((await api(mute, user.token, { action: 'mute', duration: '1d' })).status, 401);
   assert.equal((await api('/api/admin/chat/messages', user.token)).status, 401);
+  assert.equal((await api('/api/admin/chat/config', user.token)).status, 401);
   assert.equal((await api(mute, admin.token, { action: 'mute', duration: '0m' })).status, 400);
   const first = await api('/api/chat/messages', user.token, { content: 'hello' });
   assert.equal(first.status, 201);
@@ -62,11 +64,54 @@ test('chat HTTP authentication, cooldown, mute authorization and moderation', as
   assert.equal((await api(mute, admin.token, { action: 'unmute' })).status, 200);
   assert.equal((await api(`/api/admin/chat/users/${admin.user.id}/mute`, admin.token, { action: 'mute', duration: '1d' })).status, 403);
   assert.equal((await api('/api/chat/activity', user.token, {})).status, 200);
-  assert.equal((await api('/api/chat/messages', user.token)).messages.find(m => m.id === first.message.id).active, true);
+  const page=await api('/api/chat/messages?limit=1',user.token);
+  assert.equal(page.messages.length,1);
+  assert.equal(page.messages[0].active,true);
+  assert.equal(page.messages[0].activeMinutes,0);
+  assert.equal(page.hasMore,true);
+  assert.equal(page.announcement,null);
+  const config=await api('/api/admin/chat/config',admin.token);
+  assert.equal(config.cleanup.enabled,false);
+  assert.equal(config.cleanup.retentionDays,30);
+  assert.equal(config.cleanup.maxMessages,10000);
+  assert.equal((await api('/api/admin/chat/config',admin.token,{enabled:true,retentionDays:30,maxMessages:5000})).status,200);
+  assert.equal((await api('/api/admin/chat/config',admin.token,{enabled:true,retentionDays:2,maxMessages:5000})).status,400);
+  const announce='/api/admin/chat/announcement';
+  const publish={action:'publish',title:'2.14',content:'请更新版本',version:'2.14'};
+  assert.equal((await api(announce,admin.token,publish)).status,200);
+  assert.equal((await api(announce,user.token,publish)).status,401);
+  assert.equal((await api(announce,admin.token,{...publish,action:'draft',content:'留在后台'})).status,200);
+  const snapshot='/api/chat/messages?limit=1&snapshot='+page.snapshot;
+  const live=await api(snapshot,user.token);
+  assert.ok(live.unchanged);
+  assert.equal(live.announcement.content,'请更新版本');
+  assert.equal((await api(announce,admin.token,{action:'withdraw'})).announcement.content,'留在后台');
+  assert.equal((await api(snapshot,user.token)).announcement,null);
+  const cleanup='/api/admin/chat/cleanup';
+  const preview=await api(cleanup+'/preview',admin.token,{});
+  assert.equal(preview.willDelete,0);
+  assert.equal((await api(cleanup,user.token,{})).status,401);
+  assert.equal((await api(cleanup,admin.token,{})).status,409);
+  assert.equal((await api(cleanup,admin.token,{previewToken:preview.previewToken})).status,200);
   const messageUrl = `/api/admin/chat/messages/${first.message.id}`;
   assert.equal((await api(messageUrl, admin.token, { status: 'hidden' })).status, 200);
   assert.equal((await api('/api/chat/messages', user.token)).messages.some(m => m.id === first.message.id), false);
   assert.equal((await api('/api/admin/chat/messages?status=hidden', admin.token)).total, 1);
   assert.equal((await api(messageUrl, admin.token, { status: 'published' })).status, 200);
   assert.equal((await api(messageUrl, admin.token, undefined, 'DELETE')).status, 200);
+  const other=await api('/api/auth/login','',{username:'visitor',password:'visitor-password'});
+  assert.notEqual(other.token,user.token);
+  assert.equal((await api('/api/auth/logout',user.token,{})).status,200);
+  assert.equal((await api('/api/auth/me',user.token)).status,401);
+  assert.equal((await api('/api/auth/me',other.token)).status,200);
+  // The fixed secret and database preserve the other login, draft, settings and revocation.
+  const exited=once(child,'exit'); child.kill(); await exited;
+  child=start();
+  await once(child.stdout,'data',{signal:AbortSignal.timeout(8000)});
+  assert.equal((await api('/api/auth/me',other.token)).status,200);
+  const restored=await api('/api/admin/chat/config',admin.token);
+  assert.equal(restored.announcement.content,'留在后台');
+  assert.equal(restored.published,null);
+  assert.equal(restored.cleanup.maxMessages,5000);
+  assert.equal((await api('/api/auth/me',user.token)).status,401);
 });

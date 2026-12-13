@@ -26,7 +26,6 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = parseInteger(process.env.SESSION_TTL_HOURS, 24 * 30, 1, 24 * 365) * 60 * 60 * 1000;
 const DEBUG_ERRORS = process.env.DEBUG_ERRORS === 'true';
-const sessions = new Map();
 const repository = createRepository(openDatabase(process.env.DATABASE_PATH || path.join(ROOT, 'data', 'workshop-v2.sqlite')));
 const hashPassword = value => crypto.createHash('sha256').update(String(value)).digest('hex');
 if (ADMIN_PASSWORD && repository.listUsers().length === 0) {
@@ -242,28 +241,26 @@ function authToken(req) {
 }
 function issueSession(user) {
   repository.touchChatActivity(user.id);
-  const payload = Buffer.from(JSON.stringify({ userId: user.id, expiry: Date.now() + SESSION_TTL_MS })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ userId: user.id, nonce: crypto.randomUUID(), expiry: Date.now() + SESSION_TTL_MS })).toString('base64url');
   const signature = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  const token = `${payload}.${signature}`;
-  sessions.set(token, { userId: user.id, role: user.role, expiry: JSON.parse(Buffer.from(payload, 'base64url').toString()).expiry });
-  return token;
+  return `${payload}.${signature}`;
+}
+function endSession(token) {
+  const session = sessionForToken(token);
+  if (session) repository.revokeSession(crypto.createHash('sha256').update(token).digest('hex'), session.expiry);
 }
 function sessionForToken(token) {
   if (!token) return null;
-  const cached = sessions.get(token);
-  if (cached) return cached.expiry > Date.now() ? cached : (sessions.delete(token), null);
-  const [payload, signature] = String(token).split('.');
-  if (!payload || !signature) return null;
+  const parts = String(token).split('.');
+  const [payload, signature] = parts;
+  if (parts.length !== 2 || !payload || !/^[A-Za-z0-9_-]{43}$/.test(signature)) return null;
   const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   if (signature.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
     if (!data.userId || !Number.isFinite(data.expiry) || data.expiry <= Date.now()) return null;
-    const user = repository.getUser(data.userId);
-    if (!user) return null;
-    const session = { userId: user.id, role: user.role, expiry: data.expiry };
-    sessions.set(token, session);
-    return session;
+    if (repository.sessionRevoked(crypto.createHash('sha256').update(token).digest('hex'))) return null;
+    return { userId: data.userId, expiry: data.expiry };
   } catch (_) { return null; }
 }
 function requireAdmin(req, res) {
@@ -430,11 +427,11 @@ async function handle(req, res, direct = false) {
       return send(req, res, 200, result);
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
-      sessions.delete(authToken(req));
+      endSession(authToken(req));
       return send(req, res, 200, { ok: true }, sessionCookie(req));
     }
     if (req.method === 'POST' && url.pathname === '/api/admin/logout') {
-      sessions.delete(cookieValue(req, 'arcadia_admin'));
+      endSession(cookieValue(req, 'arcadia_admin'));
       return send(req, res, 200, { ok: true }, sessionCookie(req));
     }
     if (url.pathname.startsWith('/api/admin/')) {
@@ -443,6 +440,24 @@ async function handle(req, res, direct = false) {
       if (req.method === 'GET' && url.pathname === '/api/admin/overview') {
         const days = url.searchParams.get('days') === '30' ? 30 : 7;
         return send(req, res, 200, repository.adminOverview(days));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/admin/chat/config') {
+        return send(req, res, 200, repository.getAdminChatConfig());
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/chat/config') {
+        return send(req, res, 200, { cleanup: repository.saveChatCleanupConfig(await readBody(req)) });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/chat/announcement') {
+        return send(req, res, 200, repository.setChatAnnouncement(await readBody(req)));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/chat/cleanup/preview') {
+        return send(req, res, 200, repository.previewChatCleanup(admin.id));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/admin/chat/cleanup') {
+        const { previewToken } = await readBody(req) || {};
+        const result = repository.runChatCleanup(admin.id, previewToken);
+        if (!result) return send(req, res, 409, { error: '清理预览已过期或记录已变化，请重新预览' });
+        return send(req, res, 200, { result });
       }
       if (req.method === 'GET' && url.pathname === '/api/admin/chat/messages') {
         const status = ['all', 'published', 'hidden'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'all';
@@ -668,8 +683,17 @@ async function handle(req, res, direct = false) {
       }
       if (req.method === 'GET' && url.pathname === '/api/chat/messages') {
         const since = String(url.searchParams.get('since') || '').slice(0, 40);
+        const sinceId = String(url.searchParams.get('sinceId') || '').slice(0, 80);
+        const before = String(url.searchParams.get('before') || '').slice(0, 40);
+        const beforeId = String(url.searchParams.get('beforeId') || '').slice(0, 80);
+        const limit = archivePageValue(url.searchParams, 'limit', 50, 1, 200);
+        if ((since && before) || (sinceId && !since) || (beforeId && !before)) throw new ValidationError('留言分页参数冲突');
+        const page = repository.pageChatMessages({ since, sinceId, before, beforeId, limit });
+        const digest = crypto.createHash('sha256').update(JSON.stringify(page)).digest('base64url');
+        const unchanged = url.searchParams.get('snapshot') === digest;
         return send(req, res, 200, { chatIdentity: true, creator: repository.getCreator(user.id),
-          messages: repository.listChatMessages({ since }), mutedUntil: repository.getChatMutedUntil(user.id),
+          ...(unchanged ? { unchanged: true } : page), snapshot: digest,
+          announcement: repository.getChatAnnouncement(), mutedUntil: repository.getChatMutedUntil(user.id),
           cooldownUntil: isAdminUser(user) ? null : repository.getChatCooldown(user.id), role: user.role, serverTime: new Date().toISOString() });
       }
       if (req.method === 'POST' && url.pathname === '/api/chat/messages') {
@@ -752,10 +776,20 @@ if (DIRECT_HOST || DIRECT_TLS_CERT || DIRECT_TLS_KEY) {
   direct.listen(PORT, DIRECT_HOST, () => console.log('Arcadia player HTTPS enabled'));
 }
 async function shutdown() {
+  clearInterval(chatCleanupTimer);
   await Promise.all(listeners.map(listener => new Promise(resolve => listener.close(resolve))));
   repository.close();
   process.exit(0);
 }
+function maybeDailyChatCleanup() {
+  try {
+    const result = repository.cleanupIfDue();
+    if (result) console.log('Daily chat cleanup: %d published messages removed', result.deleted);
+  } catch (error) { console.error('Daily chat cleanup failed:', error.message); }
+}
+const chatCleanupTimer = setInterval(maybeDailyChatCleanup, 60_000);
+chatCleanupTimer.unref();
+maybeDailyChatCleanup();
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 server.listen(PORT, HOST, () => console.log(`ArcadiaItemWorkshop API: http://${HOST}:${PORT}`));

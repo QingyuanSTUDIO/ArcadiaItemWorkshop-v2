@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createChatChannel } from './chat-channel.js';
 import { createHash, randomInt } from 'node:crypto';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -149,6 +150,11 @@ export function openDatabase(filename) {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE TABLE IF NOT EXISTS revoked_sessions (
+      digest TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_revoked_expiry ON revoked_sessions(expires_at);
     CREATE TABLE IF NOT EXISTS point_redemptions (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       operation_id TEXT NOT NULL,
@@ -283,13 +289,36 @@ export function createRepository(db, reportLimit = 5) {
     // The same allowlist covers public lists, send responses and both reactions.
     if (message.anonymous) return { ...message, username: `匿名旅者 #${row.anonymous_number}` };
     const lastActive = Date.parse(row.chat_active_at);
-    return { ...message, userId: row.user_id, username: row.sender_name || row.username, authorRole: row.author_role,
+    return { ...message, activeMinutes: Number.isFinite(lastActive) ? Math.max(0, Math.min(10080, Math.floor((Date.now() - lastActive) / 60000))) : null,
+      userId: row.user_id, username: row.sender_name || row.username, authorRole: row.author_role,
       title: row.sender_title || '万界旅者', persona: row.persona, world: row.world, terminal: row.terminal || terminalFor(row.user_id),
       muted: Date.parse(row.chat_muted_until) > Date.now(), active: Date.now() - lastActive < 20 * 60 * 1000 };
   };
   const adminChatRow = row => ({ ...chatRow(row), userId: row.user_id, username: row.username, authorRole: row.author_role,
     muted: Date.parse(row.chat_muted_until) > Date.now(), status: row.status, updatedAt: row.updated_at });
   const insertReport = db.prepare('INSERT INTO reports (item_id, reporter_hash, reason, created_at) VALUES (?, ?, ?, ?)');
+  const channel = createChatChannel(db);
+  function chatPage({ since = '', sinceId = '', before = '', beforeId = '', limit = 50 } = {}) {
+    const clauses = ["m.status = 'published'"], params = [];
+    const after = !!since;
+    const timestamp = since || before, id = after ? sinceId : beforeId;
+    if (timestamp) {
+      const op = after ? '>' : '<';
+      if (id) {
+        // 同一毫秒内多条留言按 SQLite 插入顺序翻页。锚点被删除时允许重叠，客户端按 ID 去重。
+        clauses.push(`(m.created_at ${op} ? OR (m.created_at = ? AND m.rowid ${op} COALESCE(
+          (SELECT rowid FROM chat_messages WHERE id = ? AND created_at = ? AND status='published'),
+          ${after ? '0' : '9223372036854775807'})))`);
+        params.push(timestamp, timestamp, id, timestamp);
+      } else { clauses.push(`m.created_at ${op} ?`); params.push(timestamp); }
+    }
+    const size = Number.isInteger(limit) ? Math.max(1, Math.min(200, limit)) : 50;
+    const order = after && sinceId ? 'ASC' : 'DESC';
+    const rows = db.prepare(`${chatSelect} WHERE ${clauses.join(' AND ')}
+      ORDER BY m.created_at ${order}, m.rowid ${order} LIMIT ?`).all(...params, size + 1);
+    const page = rows.slice(0, size);
+    return { messages: (order === 'DESC' ? page.reverse() : page).map(chatRow), hasMore: rows.length > size };
+  }
   const updateReportCount = db.prepare(`
     UPDATE items
     SET report_count = (SELECT COUNT(*) FROM reports WHERE item_id = ?),
@@ -312,6 +341,11 @@ export function createRepository(db, reportLimit = 5) {
   });
 
   return {
+    revokeSession(digest, expiry) {
+      db.prepare('DELETE FROM revoked_sessions WHERE expires_at <= ?').run(Date.now());
+      db.prepare('INSERT OR IGNORE INTO revoked_sessions(digest, expires_at) VALUES (?, ?)').run(digest, expiry);
+    },
+    sessionRevoked(digest) { return !!db.prepare('SELECT 1 FROM revoked_sessions WHERE digest = ?').get(digest); },
     adminOverview(days) {
       const entries = db.prepare(`SELECT COUNT(*) AS total,
         COUNT(CASE WHEN moderation_status = 'review' THEN 1 END) AS pending,
@@ -415,11 +449,9 @@ export function createRepository(db, reportLimit = 5) {
         WHERE r.entry_id = ? ORDER BY r.created_at DESC`).all(id)
         .map(row => ({ reaction: row.reaction, userId: row.user_id, username: row.username, createdAt: row.created_at }));
     },
-    listChatMessages({ since = '' } = {}) {
-      return db.prepare(`${chatSelect}
-        WHERE m.status = 'published' AND (? = '' OR m.created_at > ?)
-        ORDER BY m.created_at DESC, m.rowid DESC LIMIT 200`).all(since, since).reverse().map(chatRow);
-    },
+    listChatMessages({ since = '' } = {}) { return chatPage({since,limit:200}).messages; },
+    pageChatMessages: chatPage,
+    ...channel,
     countChatMessages() {
       return db.prepare("SELECT COUNT(*) AS count FROM chat_messages WHERE status = 'published'").get().count;
     },
@@ -450,7 +482,8 @@ export function createRepository(db, reportLimit = 5) {
             sender: anonymous ? '' : sender.username, title: anonymous ? '' : equippedTitle(sender),
             persona: anonymous ? '' : message.persona || '', world: anonymous ? '' : message.world || '',
             terminal: anonymous ? '' : terminalFor(message.userId) });
-        db.prepare('UPDATE users SET chat_sent_at = ?, chat_active_at = ? WHERE id = ?').run(message.createdAt, message.createdAt, message.userId);
+        db.prepare('UPDATE users SET chat_sent_at = ?, chat_active_at = CASE WHEN ? THEN chat_active_at ELSE ? END WHERE id = ?')
+          .run(message.createdAt, anonymous ? 1 : 0, message.createdAt, message.userId);
       });
       insert();
       return chatRow(chatById.get(message.id));
