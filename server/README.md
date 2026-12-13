@@ -1,4 +1,4 @@
-# ArcadiaItemWorkshop v2 Server 2.18.0
+# ArcadiaItemWorkshop v2 Server 2.22.0
 
 阿卡狄亚物品创意工坊的 SQLite API 底座，面向 Debian 12 + 宝塔 Nginx 部署。
 
@@ -201,7 +201,11 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **收录**：`POST /api/worldbook/workshop/:id/collect` 提交 `{free, expectedPrice, ifUpdatedAt}`，`free` 为布尔值。首次收录检查上架状态、版本和 `meta.point_price`，付费收录与扣分、保存快照、计数在同一事务内完成；余额不足返回 402，版本或价格变化返回 409。重复收录返回原快照和 `alreadyOwned: true`，不重复扣分，即使原作修改或删除也不覆盖快照。
 - `GET /api/auth/me` 返回当前账号的 `points` 和 `creator`。`POST /api/auth/points` 设置本人积分（0 至 999999999）。`POST /api/auth/title` 以 `{title}` 佩戴已解锁称号。作品数、点赞、下载和去重收录人数按已发布作品统计。公开留言保留发布时的身份快照，匿名留言不公开账号信息。
 
-### 兑换与退款
+### 作者收益、兑换与退款
+
+从 2.22 起，首次付费收录时，服务端将买家实付减去平台抽成后的狄隆计入作者余额，同时保存兑换权、计数和双方流水。免费收录、零元、自购或作者账号不存在时不产生收益或抽成，既有收录不补发。作者余额无法容纳本次净收益时返回 409（`code: "payout_unavailable"`），不扣买家、不写兑换权。
+
+**平台抽成**：在后台「工坊收益」设置付费收录、首次兑换实物、再次兑换实物三项比例（默认均为 0%，可填 0 至 100 的整数）。买家仍按标价支付，抽成按 `floor(实付 × 比例 / 100)` 计算，余下计入作者狄隆余额；实际抽成单独记入平台流水，不进入管理员账号。后台提供累计抽成和最近 20 笔记录。管理员接口 `GET /api/admin/workshop/commission` 查询，`POST` 保存 `{collectionPercent, firstRedemptionPercent, repeatRedemptionPercent}`。
 
 `POST /api/auth/redeem` 必填 32 位十六进制 `operationId` 和非负整数 `price`，可附带 `label`。**兑换请求禁止携带 `free`**，即使值为 `false` 或 `null` 也返回 400。工坊 `/collect` 仍可使用 `free` 免费收录兑换权，后续兑换按单次兑换价结算。实际标价为零时正常提交 `price: 0`。
 
@@ -219,6 +223,10 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 首次请求在同一 SQLite 写事务内校价、扣款并写入操作号、来源和流水。找不到指定记录、未收录、缺少有效兑换价或价格不符均返回 409，余额不足返回 402，失败不扣款也不占用操作号。成功返回 `{points}`。同一账号用相同操作号、来源和价格重试时直接返回当前余额，不再核对新价格，也不重复扣款或记账。已成功的操作号改传价格或来源返回 409。退款用 `POST /api/auth/refund` 提交 `{operationId}`，按原扣款金额退款，重复请求只退款一次。
 
+- **交付确认**：兑换请求可传布尔值 `confirmDelivery: true`。只有绑定 `offerId` 且实际扣款为正、作者存在且不是买家时，才暂记作者收益，返回 `{points,deliveryPending:true}`。待确认期间重试同一兑换也返回该标记；是否进入待确认以首次扣款为准。旧客户端、省略该参数或不符合上述条件时保持原有响应和退款语义。新收录保留作品原作者账号，即使原作下架或删除；旧收录仅在能通过服务端原作 ID 找到作者时计算收益。
+- **确认到账**：交付完成后调用 `POST /api/auth/redeem/confirm`，提交 `{operationId}`。成功或已确认返回 `{points}`；不存在或非本人兑换返回 404；已退款返回 409（`code: "redemption_refunded"`）；作者暂时无法入账返回 409（`code: "payout_unavailable"`），可重试。没有待付收益的有效操作确认时只返回余额，仍可按原流程退款。确认前退款会取消待付收益；确认后退款返回 409，不回退任何一方余额。
+- **再次兑换抽成**：同一买家对同一工坊作品已有确认结算的实物兑换时，新操作使用「再次兑换」比例。待确认、交付失败已撤销、旧版未上报交付的记录不算。比例在扣款时确定，确认时才与作者净收益一并入账；设置改动不影响历史流水或待确认订单。主线和私人道具不抽成。不提供玩家退款，`/api/auth/refund` 只沿用终端原有的交付失败回滚用途。
+
 ### 玩家归档、授权快照、积分流水与任务奖励
 
 这些接口与账号 API 使用相同的登录、封禁校验和账号隔离；也可通过玩家 HTTPS 直连入口使用 Bearer。分页统一返回 `{items, total, offset, limit}`；`offset` 默认 0、范围 0 至 1000000000，`limit` 默认 50、范围 1 至 100。
@@ -229,7 +237,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **未发布草稿**用 `kind:"draft"`，`data` 结构为 `{values, section}`，`section` 为 `basic`、`lore` 或 `offer`。`values` 是扁平对象，值均为字符串，允许空值和未完成文案。支持上表中去掉 `lore.` 和 `display.` 前缀的全部字段，以及 `item_name`、`item_type`、`quantity`、`unit`、`quality`、`slot`、`form`、`wear_state`、`durability`、`item_attr`、`effect`、`origin`、`price`、`category`、`world`、`tags`、`point_price`、`redeem_price`、`instruction`。草稿的 `keywords` 是最多 1200 字的编辑器原文，编译后才变为数组。`effect`、`tags`、`keywords`、`instruction` 可以换行。展示字段仍为单行。拒绝未知字段，不保存账号、owner、引用或密钥字段。单条序列化数据最多 64 KiB。
 - **收藏**：`kind:"favorite"` 使用 `id` 作为已发布 offer ID，`data` 形状为 `{name,author}`。服务端从真实已发布作品取得并存储名称、作者，不信任客户端值。收藏 GET 条目另含 `offer`：返回最新可见作品（与当前工坊列表单条结构相同），作品已下架、删除或待审时为 `null`。
 - **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。兑换权的版本核对与更新走下述独立接口，不修改此档案接口。
-- **积分流水**：`kind:"ledger"` 只读，单条为 `{id,kind,amount,balance,label,createdAt}`，按最新优先。`kind` 为 `set`、`collect`、`redeem`、`refund`、`quest`；`amount` 是带符号的实际变动，免费收录记录为 0。设置积分、付费/免费收录、兑换、退款和任务领奖都与对应余额操作在同一 SQLite 事务写入；可选兑换标签通过 `/api/auth/redeem` 的 `label` 传入，退款沿用原兑换标签。
+- **积分流水**：`kind:"ledger"` 只读，单条为 `{id,kind,amount,balance,label,createdAt}`，按最新优先。`kind` 为 `set`、`collect`、`redeem`、`refund`、`quest`、`workshop_sale`；`amount` 是带符号的实际狄隆变动，免费收录记录为 0。作者收益记为正数，手动设置本人狄隆只追加 `set`，不修改既有流水。流水和对应余额在同一 SQLite 事务写入；可选兑换标签通过 `/api/auth/redeem` 的 `label` 传入，退款沿用原兑换标签。
 - **修订与删除**。向 `POST /api/archive` 新建时传 `expectedRevision:0`，更新时传当前归档修订号。成功后修订号加一。删除时传 `{kind,id,expectedRevision,remove:true}`。更新和删除可额外传 `ifUpdatedAt`，值为上次读取的 `updatedAt` 原文。建议两者一起提交，以识别另一台设备删除后用同一 ID 重建且修订号相同的记录。任一条件不匹配时返回 409，请刷新后核对。删除后用 `expectedRevision:0` 重建，不带 `ifUpdatedAt`。归档 ID 允许 1–96 位 ASCII 字母、数字、点、下划线或短横线。`license` 和 `ledger` 只读。
 - **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 必须为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。返回 `{points,alreadyClaimed}`；同账号同 `questId` 幂等。若余额上限 999999999 会被奖励突破，返回 409 且不写领取记录、不改变余额，之后可安全重试。
 

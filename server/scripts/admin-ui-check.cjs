@@ -132,6 +132,12 @@ async function check() {
     await page.locator('#users .red').waitFor({state:'hidden'});
     await click('#nav a[href="/admin"]'); await wait('.chart'); await shot('overview');
     await page.selectOption('#range','30'); await page.waitForFunction(()=>document.querySelectorAll('.chart g').length===30);
+    await click('#nav a[href="/admin/commission"]');
+    await page.waitForFunction(() => !document.getElementById('saveCommission')?.disabled && document.getElementById('commissionTotal')?.textContent === '0');
+    await page.fill('#repeatRedemptionPercent','25'); await click('#saveCommission');
+    await page.waitForFunction(() => document.getElementById('notice')?.textContent === '抽成比例已保存');
+    assert.equal((await get('admin/workshop/commission')).repeatRedemptionPercent,25);
+    await shot('commission');
     await checkDefaults(page, click, wait, shot, base, asAdmin, get);
     await checkResidents(page, click, wait, shot, base, asAdmin);
     await checkWorkshop(page, click, wait, shot, base, get, workshop);

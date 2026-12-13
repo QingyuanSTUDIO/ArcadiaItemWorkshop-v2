@@ -40,11 +40,16 @@ export function installWorkshopInteractions(db) {
         name TEXT NOT NULL,
         content TEXT NOT NULL,
         author_name TEXT NOT NULL,
+        origin_author_id TEXT,
         PRIMARY KEY(user_id, entry_id)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS idx_workshop_creator ON worldbook_entries(author_id, id, like_count, download_count)
         WHERE module = 'workshop' AND moderation_status = 'published';
     `);
+    // NULL marks a legacy license. New authorless licenses store an empty ID and never fall back.
+    if (!db.pragma('table_info(workshop_collections)').some(column => column.name === 'origin_author_id')) {
+      db.exec('ALTER TABLE workshop_collections ADD COLUMN origin_author_id TEXT');
+    }
     if (migrate) db.exec(`
       INSERT INTO worldbook_reactions SELECT entry_id, user_id, reaction, created_at FROM legacy_worldbook_reactions;
       DROP TABLE legacy_worldbook_reactions;
@@ -146,11 +151,12 @@ export function createWorkshop(db, entryRow, points, readVocabulary) {
       FROM workshop_collections WHERE user_id = ? AND entry_id = ?`).get(userId, id);
     if (saved) return { points: points.balance(userId), alreadyOwned: true, item: saved };
 
-    const row = db.prepare(`SELECT e.id, e.name, e.content, e.updated_at, COALESCE(u.username, '') AS authorName
+    const row = db.prepare(`SELECT e.id, e.name, e.content, e.updated_at, COALESCE(e.author_id, '') AS authorId,
+        COALESCE(u.username, '') AS authorName
       FROM worldbook_entries e LEFT JOIN users u ON u.id = e.author_id
       WHERE e.id = ? AND e.module = 'workshop' AND e.moderation_status = 'published'`).get(id);
     if (!row) return { kind: 'missing' };
-    const { updated_at, ...item } = row;
+    const { updated_at, authorId, ...item } = row;
     if (updated_at !== ifUpdatedAt) return { kind: 'conflict' };
     // This can predate validation on publish. Validate before any debit.
     const pack = validateStoredWorkshopProduct(item.content);
@@ -159,12 +165,12 @@ export function createWorkshop(db, entryRow, points, readVocabulary) {
       return { kind: 'invalid' };
     }
     if (price !== expectedPrice) return { kind: 'conflict' };
-    const remaining = points.collect(userId, price, { free, label: item.name, referenceId: id });
-    if (remaining === undefined) return { kind: 'insufficient' };
-    db.prepare(`INSERT INTO workshop_collections(user_id, entry_id, name, content, author_name)
-      VALUES (@userId, @id, @name, @content, @authorName)`).run({ userId, ...item });
+    const payment = points.collect(userId, price, { free, authorId, label: item.name, referenceId: id });
+    if (payment.kind) return payment;
+    db.prepare(`INSERT INTO workshop_collections(user_id, entry_id, name, content, author_name, origin_author_id)
+      VALUES (@userId, @id, @name, @content, @authorName, @authorId)`).run({ userId, authorId, ...item });
     if (!recordDownload(id, userId)) throw new Error('Workshop entry changed during collection');
-    return { points: remaining, alreadyOwned: false, item };
+    return { points: payment.points, alreadyOwned: false, item };
   });
 
   const react = db.transaction((id, userId, reaction) => {

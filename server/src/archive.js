@@ -129,6 +129,11 @@ export function validateQuestClaim(body) {
 
 export function installAccountData(db) {
   db.transaction(() => {
+    // SQLite cannot widen the existing CHECK constraint in place.
+    const ledger = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'point_ledger'").get();
+    const migrateLedger = ledger && !ledger.sql.includes("'workshop_sale'");
+    const ledgerSequence = migrateLedger && db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'point_ledger'").get()?.seq;
+    if (migrateLedger) db.exec('ALTER TABLE point_ledger RENAME TO legacy_point_ledger');
     db.exec(`
       CREATE TABLE IF NOT EXISTS user_archive (
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -145,17 +150,13 @@ export function installAccountData(db) {
       CREATE TABLE IF NOT EXISTS point_ledger (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK(kind IN ('set', 'collect', 'redeem', 'refund', 'quest')),
+        kind TEXT NOT NULL CHECK(kind IN ('set', 'collect', 'redeem', 'refund', 'quest', 'workshop_sale')),
         amount INTEGER NOT NULL CHECK(typeof(amount) = 'integer' AND amount BETWEEN -${Number.MAX_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}),
         balance INTEGER NOT NULL CHECK(typeof(balance) = 'integer' AND balance BETWEEN 0 AND 999999999),
         label TEXT NOT NULL DEFAULT '',
         reference_id TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS idx_point_ledger_page ON point_ledger(user_id, id DESC);
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_point_ledger_reference
-        ON point_ledger(user_id, kind, reference_id) WHERE reference_id <> '';
-
       CREATE TABLE IF NOT EXISTS quest_claims (
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         quest_id TEXT NOT NULL CHECK(length(quest_id) = 32),
@@ -164,6 +165,22 @@ export function installAccountData(db) {
         created_at TEXT NOT NULL,
         PRIMARY KEY(user_id, quest_id)
       ) WITHOUT ROWID;
+    `);
+    if (migrateLedger) {
+      db.exec(`
+        INSERT INTO point_ledger(id, user_id, kind, amount, balance, label, reference_id, created_at)
+          SELECT id, user_id, kind, amount, balance, label, reference_id, created_at FROM legacy_point_ledger;
+        DROP TABLE legacy_point_ledger;
+      `);
+      if (ledgerSequence !== undefined) {
+        const updated = db.prepare("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'point_ledger'").run(ledgerSequence);
+        if (!updated.changes) db.prepare("INSERT INTO sqlite_sequence(name, seq) VALUES ('point_ledger', ?)").run(ledgerSequence);
+      }
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_point_ledger_page ON point_ledger(user_id, id DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_point_ledger_reference
+        ON point_ledger(user_id, kind, reference_id) WHERE reference_id <> '';
     `);
   }).immediate();
 }

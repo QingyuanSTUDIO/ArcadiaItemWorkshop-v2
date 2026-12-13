@@ -160,6 +160,12 @@ dialog [role=alert]:not(:empty),#entryError:not(:empty) {margin-top:14px}
 #entryForm>.row:first-child {margin-bottom:20px}
 .fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 18px;margin-bottom:16px}
 .fields.stats {grid-template-columns:repeat(3,minmax(0,1fr))}
+.commission {display:grid;gap:26px;max-width:960px}
+.commission .fields {grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}
+.commission-history {margin:0;padding:0;list-style:none}
+.commission-history li {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.commission-history time {display:block;color:var(--muted);font-size:12px}
+.commission-history strong {text-align:right}
 details {margin-top:12px;font-size:13px;color:var(--muted)}
 summary {padding:10px 0;font-weight:550}
 details p {margin:10px 0 17px}
@@ -387,7 +393,7 @@ article:first-child {border-top:1px solid var(--line)}
   #identity .avatar {--size:29px}
   #identity span:not(.avatar) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .page {padding-top:21px;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
-  nav {display:grid;grid-template-columns:repeat(5,1fr);padding:5px 6px calc(5px + env(safe-area-inset-bottom));background:white;border-top:1px solid var(--line);position:fixed;bottom:0;left:0;right:0;z-index:4}
+  nav {display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);padding:5px 6px calc(5px + env(safe-area-inset-bottom));background:white;border-top:1px solid var(--line);position:fixed;bottom:0;left:0;right:0;z-index:4}
   nav a {padding:6px 0;gap:3px}
   .heading {margin-bottom:20px;gap:8px}
   h1 {font-size:21px}

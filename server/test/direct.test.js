@@ -62,6 +62,8 @@ test('separate TLS listener serves player accounts and drafts without cookies or
   const saved = await call('/api/archive', { kind: 'draft', id: 'echo', expectedRevision: 0, data }, login.token);
   assert.equal(saved.status, 200);
   assert.deepEqual((await call('/api/archive?kind=draft', undefined, login.token)).items[0].data, data);
+  assert.equal((await call('/api/auth/redeem/confirm', { operationId: 'a'.repeat(32) }, login.token)).status, 404);
+  assert.equal((await call('/api/auth/redeem/confirm', undefined, undefined, 'OPTIONS')).status, 204);
   assert.equal((await call('/api/auth/logout',{},login.token)).status,200);
   for (const route of ['/admin','/api/admin/users','/api/admin/login','/api/chat/messages','/api/default-items','/api/worldbook/workshop']) {
     assert.equal((await call(route)).status, 404);

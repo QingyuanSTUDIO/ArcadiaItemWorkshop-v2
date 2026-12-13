@@ -332,15 +332,16 @@ function sendFile(res, filename, contentType) {
 }
 
 const adminFiles = new Map([
-  ...['shell', 'overview', 'users', 'content', 'default-editor', 'chat'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
+  ...['shell', 'overview', 'users', 'content', 'default-editor', 'chat', 'commission'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
   ['admin.css', 'text/css; charset=utf-8'], ['icons.svg', 'image/svg+xml'],
   ['landscape.png', 'image/png'], ['crest.png', 'image/png'], ['portraits.png', 'image/png'],
 ]);
 
 const accountProfile = user => ({ ...user, creator: repository.getCreator(user.id) });
 const licenseRoutes = new Set(['/api/license-updates/check', '/api/license-updates/update', '/api/license-updates/restore']);
+const redemptionRoutes = new Set(['/api/auth/redeem', '/api/auth/redeem/confirm', '/api/auth/refund']);
 const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/title',
-  '/api/auth/points', '/api/auth/redeem', '/api/auth/refund', '/api/auth/logout', '/api/archive', '/api/quests/claim', ...licenseRoutes]);
+  '/api/auth/points', ...redemptionRoutes, '/api/auth/logout', '/api/archive', '/api/quests/claim', ...licenseRoutes]);
 async function handle(req, res, direct = false) {
   req.network = requestNetwork(req, { allowedOrigins, trustProxy: !direct && trustProxy });
   if (direct) req.network.allowCookie = false;
@@ -355,7 +356,7 @@ async function handle(req, res, direct = false) {
     if (req.method === 'OPTIONS') return send(req, res, 204, null);
     if (req.method === 'GET' && parts[0] === 'admin' && parts.length <= 2) {
       const name = parts[1] || 'index';
-      if (['index', 'users', 'content', 'chat'].includes(name)) {
+      if (['index', 'users', 'content', 'chat', 'commission'].includes(name)) {
         res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
         return sendFile(res, path.join(ROOT, 'admin', 'console.html'), 'text/html; charset=utf-8');
       }
@@ -406,7 +407,7 @@ async function handle(req, res, direct = false) {
       repository.setPoints(user.id, points);
       return send(req, res, 200, { user: accountProfile(repository.getUser(user.id)) });
     }
-    if (req.method === 'POST' && (url.pathname === '/api/auth/redeem' || url.pathname === '/api/auth/refund')) {
+    if (req.method === 'POST' && redemptionRoutes.has(url.pathname)) {
       const user = requireUserWithBan(req, res); if (!user) return;
       const body = await readBody(req);
       if (typeof body?.operationId !== 'string' || !/^[a-f0-9]{32}$/i.test(body.operationId)) {
@@ -414,8 +415,12 @@ async function handle(req, res, direct = false) {
       }
       const operationId = body.operationId.toLowerCase();
       const redeem = url.pathname === '/api/auth/redeem';
+      const confirm = url.pathname === '/api/auth/redeem/confirm';
       if (redeem) {
         if (Object.hasOwn(body, 'free')) throw new ValidationError('兑换不接受 free 字段，请传实际兑换价');
+        if (body.confirmDelivery !== undefined && typeof body.confirmDelivery !== 'boolean') {
+          throw new ValidationError('confirmDelivery 必须是布尔值');
+        }
         if (!Number.isSafeInteger(body.price) || body.price < 0) throw new ValidationError('price 必须为非负整数');
         if (body.defaultItemId !== undefined && body.offerId !== undefined) {
           throw new ValidationError('defaultItemId 和 offerId 只能传一个');
@@ -433,10 +438,14 @@ async function handle(req, res, direct = false) {
         }
         label = body.label;
       }
-      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price, label, body) : repository.refundPoints(user.id, operationId);
+      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price, label, body)
+        : confirm ? repository.confirmRedemption(user.id, operationId) : repository.refundPoints(user.id, operationId);
       if (result.kind === 'missing') return send(req, res, 404, { error: '找不到本人的兑换记录' });
       if (result.kind === 'conflict') return send(req, res, 409, { error: '操作编号对应的兑换来源或价格不一致' });
       if (result.kind === 'priceMismatch') return send(req, res, 409, { error: '找不到主线道具或本人的兑换权，或兑换价不一致，请同步后重试' });
+      if (result.kind === 'refunded') return send(req, res, 409, { error: '兑换已退款，不能确认交付', code: 'redemption_refunded' });
+      if (result.kind === 'confirmed') return send(req, res, 409, { error: '兑换已确认交付，不能退款' });
+      if (result.kind === 'payoutUnavailable') return send(req, res, 409, { error: '作者暂时无法收取收益，兑换仍待确认', code: 'payout_unavailable' });
       if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
       return send(req, res, 200, result);
     }
@@ -502,6 +511,21 @@ async function handle(req, res, direct = false) {
     if (url.pathname.startsWith('/api/admin/')) {
       const admin = requireAdmin(req, res);
       if (!admin) return;
+      if (url.pathname === '/api/admin/workshop/commission') {
+        if (req.method === 'GET') return send(req, res, 200, repository.readWorkshopCommission());
+        if (req.method === 'POST') {
+          const body = await readBody(req);
+          const settings = {};
+          for (const key of ['collectionPercent', 'firstRedemptionPercent', 'repeatRedemptionPercent']) {
+            const value = body?.[key];
+            if (!Number.isInteger(value) || value < 0 || value > 100) {
+              throw new ValidationError(`${key} 必须是 0 至 100 的整数`);
+            }
+            settings[key] = value;
+          }
+          return send(req, res, 200, repository.setWorkshopCommission(settings));
+        }
+      }
       if (req.method === 'POST' && url.pathname === '/api/admin/workshop/vocabulary') {
         const result = repository.appendWorkshopVocabulary(admin.id, await readBody(req));
         if (result.kind === 'forbidden') return send(req, res, 403, { error: '仅管理员可追加词库' });
@@ -732,6 +756,7 @@ async function handle(req, res, direct = false) {
           if (result.kind === 'missing') return send(req, res, 404, { error: '创意工坊条目不存在或未发布' });
           if (result.kind === 'invalid') return send(req, res, 400, { error: '只能收录含有效积分价格的单个 v2 商品' });
           if (result.kind === 'conflict') return send(req, res, 409, { error: '商品价格或版本已变更，请刷新后重试' });
+          if (result.kind === 'payoutUnavailable') return send(req, res, 409, { error: '作者余额无法容纳本次收录收益，未扣款或收录', code: 'payout_unavailable' });
           if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
           return send(req, res, 200, result);
         }

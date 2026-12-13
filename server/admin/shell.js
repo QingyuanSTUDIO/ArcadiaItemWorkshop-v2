@@ -68,6 +68,7 @@ const routes = {
   overview:['管理总览','总览','LayoutDashboard'], users:['用户管理','用户','Users'],
   content:['内容管理','内容','BookOpen'], vocabulary:['分类词库','词库','Tags','/admin/content?module=vocabulary'],
   chat:['聊天管理','聊天','MessagesSquare'],
+  commission:['工坊收益','收益','SlidersHorizontal'],
 };
 const section = location.pathname.split('/')[2];
 const page = section === 'content' && new URLSearchParams(location.search).get('module') === 'vocabulary'

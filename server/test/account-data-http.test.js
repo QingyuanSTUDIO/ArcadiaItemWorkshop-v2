@@ -145,7 +145,7 @@ test('ledger records set, collect, free collect, redeem and refund once; quests 
     { points: 93, alreadyClaimed: true });
   // A quest id is scoped by account, not globally.
   assert.deepEqual(await api('/api/quests/claim', alice, { questId, reward: 2, title: 'Alice 探索' }),
-    { points: 2, alreadyClaimed: false });
+    { points: 14, alreadyClaimed: false });
 
   const maxQuest = 'b'.repeat(32);
   await api('/api/auth/points', bob, { points: MAX_POINTS - 2 });
@@ -169,7 +169,7 @@ test('ledger records set, collect, free collect, redeem and refund once; quests 
   const redeem = page.items.find(item => item.kind === 'redeem');
   assert.deepEqual([redeem.amount, redeem.balance, redeem.label], [-30, 70, '兑换回音石']);
   assert.deepEqual([refund.amount, refund.balance, refund.label], [30, 100, '兑换回音石']);
-  assert.deepEqual(await api(`${archive}?kind=ledger&limit=2&offset=0`, alice).then(result => result.items.map(item => item.kind)), ['quest']);
+  assert.deepEqual(await api(`${archive}?kind=ledger&limit=2&offset=0`, alice).then(result => result.items.map(item => item.kind)), ['quest', 'workshop_sale']);
 });
 
 test('redeem rejects free and ambiguous sources, checks main item prices, and replays the original operation after repricing', async t => {
@@ -280,10 +280,13 @@ test('point ledger and quest writes roll back atomically with failed collection 
     BEGIN SELECT RAISE(ABORT, 'reject snapshot'); END`);
   assert.throws(collect, /reject snapshot/);
   assert.equal(repo.getUser('reader').points, 20);
+  assert.equal(repo.getUser('author').points, 0);
+  assert.equal(repo.pagePointLedger('author').total, 0);
   assert.deepEqual(repo.pagePointLedger('reader'), before);
   assert.equal(repo.getWorldbookEntry('atomic-collect').downloadCount, 0);
   db.exec('DROP TRIGGER reject_snapshot');
   assert.equal(collect().points, 12);
+  assert.equal(repo.getUser('author').points, 8);
   assert.equal(repo.pagePointLedger('reader').total, 2); // initial set and the successful collection only
   db.exec(`CREATE TEMP TRIGGER reject_quest_ledger BEFORE INSERT ON point_ledger WHEN NEW.kind = 'quest'
     BEGIN SELECT RAISE(ABORT, 'reject quest ledger'); END`);
@@ -307,9 +310,25 @@ test('account-data migration is additive and repeatable on a legacy SQLite datab
     INSERT INTO workshop_collections VALUES ('legacy-user', 'legacy-offer', '旧快照', '旧内容', '旧作者');
     CREATE TABLE point_redemptions(user_id TEXT NOT NULL, operation_id TEXT NOT NULL, price INTEGER NOT NULL,
       refunded INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, operation_id));
-    INSERT INTO point_redemptions VALUES ('legacy-user', 'legacy-operation', 7, 0);`);
+    INSERT INTO point_redemptions VALUES ('legacy-user', 'legacy-operation', 7, 0);
+    CREATE TABLE point_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK(kind IN ('set', 'collect', 'redeem', 'refund', 'quest')),
+      amount INTEGER NOT NULL, balance INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '',
+      reference_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+    CREATE INDEX idx_point_ledger_page ON point_ledger(user_id, id DESC);
+    CREATE UNIQUE INDEX idx_point_ledger_reference ON point_ledger(user_id, kind, reference_id) WHERE reference_id <> '';
+    INSERT INTO point_ledger VALUES (7, 'legacy-user', 'redeem', -7, 10, 'Old item', 'legacy-operation', 'old');
+    INSERT INTO point_ledger VALUES (20, 'legacy-user', 'set', 9, 19, '', '', 'later');
+    DELETE FROM point_ledger WHERE id = 20;`);
+  const originalLedger = db.prepare('SELECT * FROM point_ledger').all();
   installAccountData(db);
   installAccountData(db);
+  assert.deepEqual(db.prepare('SELECT * FROM point_ledger').all(), originalLedger);
+  const addSale = db.prepare(`INSERT INTO point_ledger(user_id, kind, amount, balance, label, reference_id, created_at)
+    VALUES ('legacy-user', 'workshop_sale', 4, 14, 'Current item', 'sale', 'now')`);
+  assert.equal(addSale.run().lastInsertRowid, 21);
+  assert.throws(() => addSale.run(), /UNIQUE constraint/);
   assert.deepEqual(db.prepare('SELECT * FROM workshop_collections').get(), {
     user_id: 'legacy-user', entry_id: 'legacy-offer', name: '旧快照', content: '旧内容', author_name: '旧作者',
   });

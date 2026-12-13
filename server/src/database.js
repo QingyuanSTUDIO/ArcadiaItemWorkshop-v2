@@ -197,6 +197,37 @@ export function openDatabase(filename) {
       PRIMARY KEY(user_id, operation_id),
       FOREIGN KEY(user_id, operation_id) REFERENCES point_redemptions(user_id, operation_id) ON DELETE CASCADE
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS point_redemption_payouts (
+      user_id TEXT NOT NULL,
+      operation_id TEXT NOT NULL,
+      author_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      confirmed INTEGER NOT NULL DEFAULT 0 CHECK(confirmed IN (0, 1)),
+      commission_percent INTEGER NOT NULL DEFAULT 0 CHECK(commission_percent BETWEEN 0 AND 100),
+      repeat_redemption INTEGER NOT NULL DEFAULT 0 CHECK(repeat_redemption IN (0, 1)),
+      CHECK(author_id <> user_id),
+      PRIMARY KEY(user_id, operation_id),
+      FOREIGN KEY(user_id, operation_id) REFERENCES point_redemptions(user_id, operation_id) ON DELETE CASCADE
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_redemption_offer ON point_redemption_sources(user_id, offer_id) WHERE offer_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS workshop_commission_settings (
+      id INTEGER PRIMARY KEY CHECK(id = 1),
+      collection_percent INTEGER NOT NULL CHECK(collection_percent BETWEEN 0 AND 100),
+      first_redemption_percent INTEGER NOT NULL CHECK(first_redemption_percent BETWEEN 0 AND 100),
+      repeat_redemption_percent INTEGER NOT NULL CHECK(repeat_redemption_percent BETWEEN 0 AND 100)
+    );
+    CREATE TABLE IF NOT EXISTS workshop_commission_ledger (
+      id INTEGER PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('collect', 'redeem', 'repeat_redeem')),
+      buyer_id TEXT NOT NULL,
+      author_id TEXT NOT NULL,
+      reference_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      gross INTEGER NOT NULL,
+      percent INTEGER NOT NULL CHECK(percent BETWEEN 1 AND 100),
+      amount INTEGER NOT NULL CHECK(amount > 0 AND amount <= gross),
+      created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS ip_bans (
       ip TEXT PRIMARY KEY,
       ban_until TEXT NOT NULL,
@@ -259,6 +290,13 @@ export function openDatabase(filename) {
     try { db.exec(`ALTER TABLE worldbook_entries ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
   }
   try { db.exec("ALTER TABLE worldbook_entries ADD COLUMN moderation_status TEXT NOT NULL DEFAULT 'published'"); } catch (error) { if (!String(error.message).includes('duplicate column')) throw error; }
+  const payoutColumns = db.pragma('table_info(point_redemption_payouts)').map(column => column.name);
+  if (!payoutColumns.includes('commission_percent')) {
+    db.exec('ALTER TABLE point_redemption_payouts ADD COLUMN commission_percent INTEGER NOT NULL DEFAULT 0 CHECK(commission_percent BETWEEN 0 AND 100)');
+  }
+  if (!payoutColumns.includes('repeat_redemption')) {
+    db.exec('ALTER TABLE point_redemption_payouts ADD COLUMN repeat_redemption INTEGER NOT NULL DEFAULT 0 CHECK(repeat_redemption IN (0, 1))');
+  }
   const chatColumns = db.pragma('table_info(chat_messages)').map(column => column.name);
   for (const column of ['anonymous_number', 'sender_name', 'sender_title', 'persona', 'world', 'terminal']) {
     if (!chatColumns.includes(column)) db.exec(`ALTER TABLE chat_messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
@@ -311,10 +349,15 @@ export function createRepository(db, reportLimit = 5) {
     createdAt: row.created_at, updatedAt: row.updated_at,
   });
   const mainItem = db.prepare('SELECT package_json FROM default_items WHERE id = ?').pluck();
-  const license = db.prepare('SELECT content FROM workshop_collections WHERE user_id = ? AND entry_id = ?').pluck();
+  // Only legacy licenses may fall back to the original server-owned entry ID.
+  const license = db.prepare(`SELECT c.content, c.name AS label, COALESCE(c.origin_author_id, e.author_id) AS authorId
+    FROM workshop_collections c LEFT JOIN worldbook_entries e
+      ON c.origin_author_id IS NULL AND e.id = c.entry_id AND e.module = 'workshop'
+    WHERE c.user_id = ? AND c.entry_id = ?`);
   const points = createPointStore(db, (userId, defaultItemId, offerId) => {
-    const content = defaultItemId !== null ? mainItem.get(defaultItemId) : license.get(userId, offerId);
-    return content ? parseWorkshopPackage(content)?.meta?.redeem_price : undefined;
+    const source = defaultItemId !== null ? { content: mainItem.get(defaultItemId) } : license.get(userId, offerId);
+    return source && { price: parseWorkshopPackage(source.content)?.meta?.redeem_price,
+      authorId: source.authorId, label: source.label };
   });
   const vocabulary = createWorkshopVocabularyStore(db);
   const workshop = createWorkshop(db, entryRow, points, vocabulary.read);
@@ -478,7 +521,10 @@ export function createRepository(db, reportLimit = 5) {
     getCreator: creators.getCreator,
     equipTitle: creators.equipTitle,
     setPoints: points.set,
+    readWorkshopCommission: points.readWorkshopCommission,
+    setWorkshopCommission: points.setWorkshopCommission,
     redeemPoints: points.redeem,
+    confirmRedemption: points.confirm,
     refundPoints: points.refund,
     claimQuest: points.claimQuest,
     pagePointLedger: points.pageLedger,
