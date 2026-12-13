@@ -32,7 +32,7 @@ export function mount() {
     const tiles = [
       ['注册用户', totals.users, `今日新增 ${today.users}`, 'Users', 'teal', '/admin/users'],
       ['聊天留言', totals.messages, `今日新增 ${today.messages}`, 'MessagesSquare', 'iris', '/admin/chat'],
-      ['内容条目', entries.total, `世界书 ${entries.worldbook} · 工坊 ${entries.total-entries.worldbook}`, 'BookOpen', 'blue', '/admin/content'],
+      ['内容条目', entries.defaults + entries.resident + entries.workshop, `主线 ${entries.defaults} · 常驻 ${entries.resident} · 工坊 ${entries.workshop}`, 'BookOpen', 'blue', '/admin/content'],
       ['待审核', entries.pending, '审核队列', 'ClipboardCheck', 'amber', '/admin/content?module=review'],
     ];
     $('view').innerHTML = `<div class="metrics">${tiles.map(([label,num,detail,glyph,tone,href]) =>

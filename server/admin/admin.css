@@ -155,6 +155,7 @@ dialog [role=alert]:not(:empty),#entryError:not(:empty) {margin-top:14px}
 #entries button {display:block;width:100%;text-align:left;border-color:transparent;line-height:1.55;margin-bottom:4px;padding:12px}
 #entries button[aria-pressed=true] {color:#056b5c;background:var(--soft)}
 #entries .row {justify-content:space-between;flex-wrap:nowrap}
+#entries .badge {flex:none}
 #entries small {font-size:12px;display:block;margin-top:6px}
 #entryForm>.row:first-child {margin-bottom:20px}
 .fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 18px;margin-bottom:16px}
@@ -188,6 +189,38 @@ details p {margin:10px 0 17px}
 .compare b {display:block;margin:10px 0 3px}
 .compare p {max-height:32dvh;white-space:pre-wrap;overflow:auto;color:var(--ink);margin:10px 0 0}
 #defaultDetail h2 {font-size:19px}
+#editDefault {border-color:#abcdca;color:var(--accent)}
+.product-form {scroll-margin-top:14px}
+.product-form .wide {grid-column:1/-1}
+.product-form .fields {gap:13px 16px}
+.product-form details {margin-top:0}
+.product-form details label+label {margin-top:12px}
+.product-switch {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#eff4f4;padding:4px;border-radius:8px;gap:4px;margin-bottom:20px}
+.product-switch button {background:transparent;border:none;color:var(--muted);padding:8px 4px}
+.product-switch button[aria-pressed=true] {background:white;box-shadow:0 1px 4px #253e481a;color:var(--accent);font-weight:650}
+#entryForm.product-form footer {flex-wrap:wrap}
+.product-form #entryError:empty {display:none}
+.product-form #entryError:not(:empty) {flex-basis:100%;margin:0;padding:9px 12px;background:#fff0ef;border-radius:6px}
+.product-form #productPreview {padding-bottom:16px}
+.tag-picker {border:0;margin:0;padding:0;min-inline-size:0}
+.tag-picker legend {font-weight:600;padding:4px 0}
+.tag-picker legend small {font-weight:400;margin-left:6px}
+.tag-picker>div {display:grid;grid-template-columns:42px 1fr;padding:12px 0;font-size:13px;border-bottom:1px solid var(--line)}
+.tag-picker>div:last-child {border:0}
+.tag-picker strong {color:var(--muted);padding:6px 0}
+.tag-picker .row {gap:7px}
+.tag-picker label.row {display:inline-flex;cursor:pointer;border:1px solid var(--edge);border-radius:6px;padding:5px 9px;position:relative}
+.tag-picker label:has(:checked) {border-color:#82c7b8;background:var(--soft);color:#065d51;font-weight:600}
+.tag-picker label:has(:focus-visible) {outline:3px solid #4db9a966}
+.tag-picker label:has(:disabled) {opacity:.5;cursor:default}
+.tag-picker input[type=checkbox] {position:absolute;inset:0;opacity:0;width:100%;height:100%}
+#defaultConflict {width:min(670px,calc(100% - 24px))}
+.field-diff {max-height:45dvh;overflow:auto}
+.field-diff fieldset {border:1px solid var(--line);border-radius:7px;margin:0 0 12px;min-inline-size:0}
+.field-diff legend {font-weight:600}
+.field-diff label {grid-template-columns:18px auto;align-items:center;cursor:pointer;margin:8px 0}
+.field-diff label span {grid-column:2;font-weight:400;white-space:pre-wrap;line-height:1.7}
+.field-diff input {min-height:18px;accent-color:var(--accent);margin:0;padding:0}
 #defaultDetail .hint {margin-top:8px;line-height:1.7}
 .product-facts {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:17px;padding-block:20px;margin-top:16px;border-block:1px solid var(--line)}
 #defaultDetail dt {font-size:13px}
@@ -376,6 +409,14 @@ article:first-child {border-top:1px solid var(--line)}
   .resident-form textarea {height:230px}
   #entryForm.resident-form footer {padding:10px 0 12px;border-top:1px solid var(--line)}
   .resident-form button {min-height:43px}
+  .product-form :is(textarea,select) {font-size:16px}
+  .product-form button {min-height:42px}
+  #entryForm.product-form>.row:first-child {margin-bottom:14px;gap:7px}
+  .product-switch {margin-bottom:14px}
+  .product-form .fields {gap:11px}
+  .tag-picker>div {grid-template-columns:1fr;gap:4px;padding:6px 0}
+  .tag-picker label.row {padding:8px 10px}
+  #defaultConflict {padding:17px}
   .product-facts {padding-block:14px;gap:12px 20px}
   .product-copy div {grid-template-columns:72px 1fr}
   .fields {gap:12px}
@@ -425,6 +466,9 @@ article:first-child {border-top:1px solid var(--line)}
   #identity {display:none}
   .directory td:nth-child(4) {max-width:90px}
   .metrics .metric-icon {display:none}
-  .fields:not(.stats) {grid-template-columns:1fr}
+  .fields:not(.stats,.product-form .fields) {grid-template-columns:1fr}
+  .product-form .row .spacer {display:none}
+  .product-form .row h2 {font-size:15px}
+  .product-form :is(button,select) {font-size:13px}
   .recent .badge {display:none}
 }

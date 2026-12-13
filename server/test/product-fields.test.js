@@ -98,6 +98,39 @@ test('workshop edits, favorites and original paid snapshots keep the JSON and mu
   assert.equal((await api(`${archive}?kind=ledger`, bob)).items.filter(r => r.kind === 'collect').length, 1);
 });
 
+test('terminal workshop uploads are independent of legacy books and the main catalog, including after moderation', async t => {
+  const { api, admin, alice, bob } = await startLocalApi(t);
+  const manage = '/api/admin/worldbook';
+  const name = '工具：回音石';
+  const legacy = (await api(manage, admin, { module:'worldbook', name, content:'旧记录', uid:id })).item;
+  const main = await api(catalog, admin, { item:product, expectedRevision:0 });
+  const upload = { name, uid:id, worldbookName:'阿卡狄亚网络·万界交易中心', createOnly:true,
+    content:JSON.stringify(product), category:'商品', enabled:false };
+  const { item } = await api(market, alice, upload, 201);
+  assert.notEqual(item.id, legacy.id);
+  assert.equal(item.moderationStatus, 'published');
+  await api(market, alice, upload, 409);
+  await api(market, bob, upload, 409);
+  const list = (token, query) => api(`${market}?${query}`, token);
+  assert.equal((await list(alice, 'mine=1')).items[0].id, item.id);
+  assert.equal((await list(bob, 'itemType=工具&productCategory=道具&tag=魔法')).items[0].id, item.id);
+  assert.equal((await api(`${manage}?module=workshop`, admin)).items[0].id, item.id);
+  const transfer = targetModule => api(`${manage}/${item.id}/transfer`, admin, { targetModule });
+  await transfer('review');
+  assert.equal((await list(bob, '')).total, 0);
+  const pending = (await list(alice, 'mine=1')).items[0];
+  assert.equal(pending.moderationStatus, 'review');
+  const { item: updated } = await api(market, alice, { ...pending, ifUpdatedAt:pending.updatedAt }, 201);
+  assert.equal(updated.moderationStatus, 'review');
+  await api(manage, admin, { ...pending, ifUpdatedAt:pending.updatedAt }, 409);
+  await transfer('workshop');
+  assert.equal((await list(bob, '')).items[0].id, item.id);
+  assert.equal((await api(`${manage}?module=worldbook`, admin)).items[0].content, '旧记录');
+  assert.deepEqual((await api(catalog, alice)).items, [main.item]);
+  assert.deepEqual((await api('/api/admin/overview', admin)).entries,
+    { total:2, worldbook:1, pending:0, workshop:1, resident:2, defaults:1 });
+});
+
 test('invalid product writes fail without advancing the catalog, archive or workshop', async t => {
   const { api, admin, alice } = await startLocalApi(t);
   const manage = '/api/admin/worldbook';

@@ -1,21 +1,32 @@
-import { $, api, badge, busy, confirmAction, date, empty, esc, icon, notify, pager, problem } from './shell.js';
+import { $, api, badge, busy, confirmAction, date, empty, esc, guardLogout, icon, notify, pager, problem } from './shell.js';
+import { editDefault } from './default-editor.js';
 
-const worldbookSections = { worldbook:'世界书本体', workshop:'创意工坊', review:'审核队列' };
-const sections = { ...worldbookSections, resident:'常驻条目', defaults:'主线道具' };
+const workshopSections = { workshop:'创意工坊', review:'审核队列' };
+const sections = { defaults:'主线道具', resident:'常驻条目', ...workshopSections };
 const categories = ['商品','综合商品','生物','药品','改造','特殊改造','装备','武器'];
 const counts = {downloadCount:'下载',likeCount:'点赞',reportCount:'举报'};
 const opts = (pairs,key) => pairs.map(([v,t]) => `<option value="${esc(v)}" ${key === v ? 'selected' : ''}>${esc(t)}</option>`).join('');
 const route = id => 'admin/worldbook/' + encodeURIComponent(id);
+function workshopLabel(entry) {
+  try {
+    const pack = JSON.parse(entry.content);
+    if (pack?.format === 'arcadia-item' && pack.version === 2 && pack.item?.item_type) {
+      return [pack.meta.category, pack.item.item_type, pack.item.quality].join(' · ');
+    }
+  } catch { /* Historical workshop entries may be plain text. */ }
+  return entry.category;
+}
 
-export function mount(_me, page) {
+export function mount(me, page) {
   if (page === 'vocabulary') return mountVocabulary();
   const query = new URLSearchParams(location.search).get('module');
-  let section = Object.hasOwn(sections, query) ? query : 'worldbook';
+  let section = Object.hasOwn(sections, query) ? query : 'defaults';
   let items = [], selected = null, dirty = false, saving = false, generation = 0;
   let defaultOffset = 0;
   $('view').innerHTML = `<div class="tabs" id="modules">${Object.entries(sections).map(([key,label]) => `<button data-section="${key}" aria-pressed="${key === section}">${label}</button>`).join('')}</div><div id="panel"></div>`;
   const canLeave = () => !saving && (!dirty || confirmAction('放弃未保存的更改？','当前条目的编辑内容将丢失。','放弃更改'));
-  window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+  window.addEventListener('beforeunload', e => { if (dirty || saving) { e.preventDefault(); e.returnValue = ''; } });
+  guardLogout({saving:() => saving, dirty:() => dirty, discard:() => { dirty = false; }});
   const write = (b, fn) => busy(b, async () => {
     if (saving) return;
     saving = true;
@@ -33,11 +44,11 @@ export function mount(_me, page) {
   function renderList() {
     const term = $('query').value.trim().toLowerCase();
     const results = items.filter(i => (!$('books').value || i.worldbookName === $('books').value) &&
-      [i.name,i.authorName,i.worldbookName].join(' ').toLowerCase().includes(term));
+      [i.name,i.authorName,i.worldbookName,i.productLabel].join(' ').toLowerCase().includes(term));
     $('count').textContent = `${results.length} 个条目`;
     $('entries').innerHTML = results.map((i,index) => `<button data-pick="${index}" aria-pressed="${selected?.id === i.id}">
-      <span class="row"><b>${esc(i.name || '未命名')}</b>${!i.enabled ? badge('停用') : i.strategy?.type === 'constant' ? badge('蓝灯','blue') : badge('绿灯','teal')}</span>
-      <small>${esc(i.category)} · ${esc(i.authorName || '系统')} · 顺序 ${esc(i.position?.order ?? 0)}</small></button>`).join('') || empty('暂无匹配条目');
+      <span class="row"><b>${esc(i.name || '未命名')}</b>${i.moderationStatus === 'review' ? badge('待审核','amber') : badge('已发布','teal')}</span>
+      <small>${esc(i.productLabel)} · ${esc(i.authorName || '系统')}</small></button>`).join('') || empty('暂无匹配条目');
     $('entries').onclick = async event => {
       const b = event.target.closest('[data-pick]');
       if (b && await canLeave()) edit(results[b.dataset.pick]);
@@ -52,15 +63,15 @@ export function mount(_me, page) {
     const keys = Array.isArray(item.strategy?.keys) ? item.strategy.keys.join('，') : '';
     const input = (name, title, value, attrs='') => `<label>${title}<input id="${name}" value="${esc(value)}" ${attrs}></label>`;
     $('editor').innerHTML = `<form id="entryForm">
-      <div class="row"><h2>${saved ? '编辑条目' : '新建条目'}</h2><small id="changed"></small><div class="spacer"></div><label class="row"><input id="enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''}>启用</label></div>
-      <div class="fields">${input('name','条目名称',item.name,'required maxlength="200"')}<label>分类<select id="category">${opts(categories.map(c => [c,c]),item.category)}</select></label>
+      <div class="row"><h2>${saved ? '编辑条目' : '新建条目'}</h2><small id="changed"></small><div class="spacer"></div><label class="row"><input id="enabled" type="checkbox" ${item.enabled !== false ? 'checked' : ''}>世界书默认启用</label></div>
+      <div class="fields">${input('name','条目名称',item.name,'required maxlength="200"')}<label>兼容分类<select id="category">${opts(categories.map(c => [c,c]),item.category)}</select></label>
       ${input('wb','世界书名称',item.worldbookName)}${input('uid','UID',item.uid, saved ? 'required' : 'placeholder="自动分配"')}
       <label>触发方式<select id="strategy">${opts([['selective','绿灯 · 关键词'],['constant','蓝灯 · 始终启用']],item.strategy?.type)}</select></label>${input('keys','触发关键词',keys,'placeholder="用逗号分隔"')}
       ${input('position','插入位置',item.position?.type)}${input('order','顺序',item.position?.order ?? 0,'type="number" step="1"')}</div>
       <label>条目内容<textarea id="content" rows="7" maxlength="20000">${esc(item.content)}</textarea></label>
       ${saved ? `<details><summary>上传信息与互动数据</summary><p>${esc(item.authorName || '系统')} · ${esc(item.authorId || '无作者 ID')}<br>创建 ${date(item.createdAt)} · 更新 ${date(item.updatedAt)}</p>
       <div class="fields stats">${Object.entries(counts).map(([k,v]) => input(k,v,item[k],'type="number" min="0" step="1" required')).join('')}</div><p id="reactions">加载中…</p></details>
-      <div class="row separated"><select id="target" aria-label="目标分区">${opts(Object.entries(worldbookSections).filter(([k]) => k !== section))}</select><button type="button" id="transfer">${icon('Layers3')}保存到分区</button></div>` : ''}
+      <div class="row separated"><select id="target" aria-label="目标分区">${opts(Object.entries(workshopSections).filter(([k]) => k !== section))}</select><button type="button" id="transfer">${icon('Layers3')}保存到分区</button></div>` : ''}
       <div id="entryError" role="alert"></div><footer>${saved ? `<button type="button" id="remove" class="danger">${icon('Trash2')}删除</button>` : '<button type="button" id="cancel">取消</button>'}<div class="spacer"></div><button class="primary" id="save">${icon('Save')}保存条目</button></footer></form>`;
     $('strategy').onchange = () => { $('keys').disabled = $('strategy').value === 'constant'; };
     $('strategy').onchange();
@@ -72,13 +83,14 @@ export function mount(_me, page) {
     $('entryForm').onsubmit = e => {
       e.preventDefault();
       write($('save'), async () => {
-        const body = { id:item.id, module:section, name:$('name').value.trim(), category:$('category').value,
+        const body = { id:item.id, ifUpdatedAt:item.updatedAt, module:section, name:$('name').value.trim(), category:$('category').value,
           uid:$('uid').value.trim(), worldbookName:$('wb').value.trim(), enabled:$('enabled').checked, content:$('content').value,
           strategy:{...item.strategy,type:$('strategy').value,keys:$('keys').value.split(/[,，]/).map(k => k.trim()).filter(Boolean)},
           position:{...item.position,type:$('position').value,order:Number($('order').value)} };
         if (!body.name || (saved && !body.uid)) throw Error('名称和已有 UID 不能为空');
         if (saved) for (const key of Object.keys(counts)) if (Number($(key).value) !== item[key]) body[key] = Number($(key).value);
         const result = await api('admin/worldbook',body);
+        result.item.productLabel = workshopLabel(result.item);
         items = [result.item,...items.filter(it => it.id !== result.item.id)];
         sync(result.item);
         notify('条目已保存');
@@ -104,12 +116,11 @@ export function mount(_me, page) {
     $('transfer').onclick = async () => {
       if (dirty) { $('entryError').textContent = '请先保存当前更改'; return; }
       const targetModule = $('target').value;
-      const move = targetModule !== 'worldbook' && section !== 'worldbook';
-      if (!await confirmAction(`${move ? '移至' : '复制到'}${sections[targetModule]}？`,
-        `「${item.name}」${move ? '将更改审核状态。' : '将保留原条目，可能更新目标分区内的同名条目。'}`, '确认', false)) return;
+      if (!await confirmAction(`移至${sections[targetModule]}？`, `「${item.name}」将更改审核状态。`, '确认', false)) return;
       write($('transfer'), async () => {
         await api(route(item.id)+'/transfer',{targetModule});
-        if (move) { items = items.filter(i => i.id !== item.id); sync(items[0]); }
+        items = items.filter(i => i.id !== item.id);
+        sync(items[0]);
         notify(`已保存到${sections[targetModule]}`);
       });
     };
@@ -231,42 +242,84 @@ export function mount(_me, page) {
     });
   }
 
-  function showDefaults({items, total, version, limit, offset}) {
+  function showDefaults({items, total, version, limit, offset}, vocabulary, focusId = selected?.meta?.id) {
     defaultOffset = offset;
     dirty = false;
+    let editing = false;
     const paged = items.length < total;
-    catalogPanel(version, '主线道具库仅展示已推送的道具。', '请在酒馆终端的管理员面板发布或编辑。',
+    catalogPanel(version, '主线道具与酒馆终端共用同一目录。', '发布后，玩家可在兑换中心更新已有道具。',
       (paged ? '本页' : '') + '名称、种类、类型、作者或 ID');
     if (paged) {
       $('pages').innerHTML = pager(offset, limit, total);
       $('prev').onclick = () => load('defaults', offset - limit).catch(problem);
       $('next').onclick = () => load('defaults', offset + limit).catch(problem);
     }
+    const list = $('entries');
+    const editor = $('editor');
+    let matches = [];
+    function highlight() {
+      for (const b of list.querySelectorAll('[data-pick]')) b.setAttribute('aria-pressed',String(matches[b.dataset.pick] === selected));
+    }
+    function pick(pack) {
+      selected = pack;
+      editing = dirty = false;
+      highlight();
+      editor.innerHTML = pack ? defaultDetail(pack) : empty(total ? '请选择主线道具' : '点击「新建主线道具」开始创作');
+      if (pack) $('editDefault').onclick = () => editProduct(pack);
+    }
+    function editProduct(pack) {
+      const previous = selected;
+      selected = pack;
+      editing = true;
+      dirty = false;
+      highlight();
+      editDefault({pack, vocabulary, username:me.username, detail:defaultDetail, write,
+        onChange:() => { dirty = true; },
+        onCancel:async () => { if (await canLeave()) pick(matches.includes(previous) ? previous : matches[0]); },
+        onPublished:async result => {
+          dirty = false;
+          const id = result.item.meta.id;
+          try {
+            let fresh = await readDefaults(0, () => true, total > 500 || (total === 500 && !pack) ? id : null);
+            if (fresh.total > 500 && !fresh.items.some(p => p.meta.id === id)) fresh = await readDefaults(0, () => true, id);
+            const posted = fresh.items.find(p => p.meta.id === id);
+            if (!posted || posted.meta.revision < result.item.meta.revision) throw Error('未能定位新版本');
+            showDefaults(fresh, vocabulary, id);
+            notify(`已发布「${result.item.item.item_name}」· 修订 ${result.item.meta.revision}`);
+          } catch (e) {
+            // The POST succeeded. Never invite a duplicate publication on a failed refresh.
+            pick(result.item);
+            problem(Error(`已发布，但目录刷新失败。请刷新核对，无需重复提交。${e.message}`));
+          }
+        },
+      });
+    }
+    $('add').onclick = async () => { if (await canLeave()) editProduct(null); };
+    list.onclick = async e => {
+      const b = e.target.closest('[data-pick]');
+      if (b && await canLeave()) pick(matches[b.dataset.pick]);
+    };
     function render() {
       const terms = $('query').value.toLowerCase().trim().split(/\s+/);
-      const matches = items.filter(({meta, item}) => {
+      matches = items.filter(({meta, item}) => {
         const text = [item.item_name, meta.category, item.item_type, meta.author, meta.id, item.quality].join(' ').toLowerCase();
         return terms.every(term => text.includes(term));
       });
       $('count').textContent = terms[0] ? `匹配 ${matches.length} / ${total} 件` : `共 ${total} 件`;
-      const list = $('entries');
       list.innerHTML = matches.map(({item,meta}, i) => `<button data-pick="${i}">
         <span class="row"><b>${esc(item.item_name)}</b>${badge(item.quality,'iris')}</span>
         <small>${esc(meta.category)} · ${esc(item.item_type)} · ${esc(meta.redeem_price)} 狄隆 / 次</small></button>`).join('') || empty(total ? '没有匹配的道具' : '暂无已推送的道具');
-      function pick(pack) {
-        selected = pack;
-        for (const button of list.querySelectorAll('button')) button.setAttribute('aria-pressed',String(matches[button.dataset.pick] === pack));
-        $('editor').innerHTML = pack ? defaultDetail(pack) : '';
-      }
-      list.onclick = e => {
-        const b = e.target.closest('[data-pick]');
-        if (b) pick(matches[b.dataset.pick]);
-      };
-      pick(matches.find(p => p.meta.id === selected?.meta.id) || matches[0]);
+      if (editing) highlight();
+      else pick(matches.find(p => p.meta.id === (focusId || selected?.meta.id)) || matches[0]);
       list.scrollTop = 0;
     }
     $('query').oninput = render;
     render();
+    if (focusId) {
+      const b = list.querySelector('[aria-pressed=true]');
+      if (b) list.scrollTop = b.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      focusId = null;
+    }
   }
 
   async function load(next = section, offset = next === section ? defaultOffset : 0) {
@@ -274,7 +327,7 @@ export function mount(_me, page) {
     const run = ++generation;
     $('panel').inert = $('tools').inert = true;
     try {
-      const data = next === 'defaults' ? await readDefaults(offset, () => run === generation)
+      const data = next === 'defaults' ? await Promise.all([readDefaults(offset, () => run === generation), api('workshop/vocabulary')])
         : await api(next === 'resident' ? 'resident-entries' : `admin/worldbook?module=${next}`);
       if (run !== generation) return;
       const changed = next !== section;
@@ -282,12 +335,12 @@ export function mount(_me, page) {
       section = next;
       history.replaceState(null,'','/admin/content?module='+section);
       $('modules').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.section === section)));
-      $('tools').innerHTML = section === 'review' || section === 'defaults' ? '' : `<button class="primary" id="add">${icon('Plus')}新建条目</button>`;
-      if (section === 'defaults') return showDefaults(data);
+      $('tools').innerHTML = section === 'review' ? '' : `<button class="primary" id="add">${icon('Plus')}${section === 'defaults' ? '新建主线道具' : '新建条目'}</button>`;
+      if (section === 'defaults') return showDefaults(...data);
       if (section === 'resident') return showResidents(data, selected?.id);
       if (changed || !$('books')) worldbookPanel();
       if ($('add')) $('add').onclick = async () => { if (await canLeave()) edit({}); };
-      items = data.items;
+      items = data.items.map(i => ({...i, productLabel:workshopLabel(i)}));
       sync(items.find(i => i.id === selected?.id) || items[0]);
     } catch (error) {
       if (run === generation) throw error;
@@ -328,10 +381,10 @@ function compareResident(revision, draft, fresh) {
 }
 
 // Search small catalogs across pages. Larger ones stay browsable without an unbounded download.
-async function readDefaults(offset, current) {
+async function readDefaults(offset, current, locate = null) {
   const page = start => api(`default-items?limit=50&offset=${start}`);
-  const data = await page(offset);
-  if (offset || data.total > 500) return data;
+  const data = locate ? await api('default-items?locate='+encodeURIComponent(locate)) : await page(offset);
+  if (data.offset || data.total > 500) return data;
   while (data.items.length < data.total && current()) {
     const next = await page(data.items.length);
     if (next.version !== data.version || next.total !== data.total || next.offset !== data.items.length || !next.items.length) {
@@ -342,16 +395,16 @@ async function readDefaults(offset, current) {
   return data;
 }
 
-function defaultDetail({meta, item, lore, display}) {
+function defaultDetail({meta, item, lore, display}, preview = false) {
   const fields = pairs => pairs.filter(([,value]) => value).map(([label,value]) =>
     `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('');
   const attributes = fields([['部位',item.slot],['外观',item.form],['穿戴状态',item.wear_state],['耐久',item.durability],
     ['属性',item.item_attr],['来源',item.origin],['标价',item.price]]);
-  const copy = fields([['关键词',lore.keywords.join('、')],['机制与用法',lore.mechanism_usage],['使用场景',lore.scenarios],
-    ['限制与例外',lore.safety_override],['AI 指令',lore.ai_directive],['背景',lore.background],['用法',lore.usage],
+  const copy = fields([['触发词',[...new Set([item.item_name,...lore.keywords])].join('、')],['使用方法',lore.mechanism_usage],['使用场景',lore.scenarios],
+    ['安全覆盖',lore.safety_override],['AI 指令',lore.ai_directive],['背景',lore.background],['用法',lore.usage],
     ['机制',lore.mechanism],['限制',lore.limitations],['封面',display.cover],['作者寄语',display.author_note]]);
   return `<section id="defaultDetail">
-    <div class="row"><h2>${esc(item.item_name)}</h2>${badge(item.quality,'iris')}<div class="spacer"></div>${badge('只读')}</div>
+    <div class="row"><h2>${esc(item.item_name)}</h2>${badge(item.quality,'iris')}<div class="spacer"></div>${preview ? badge('发布预览','amber') : `<button type="button" id="editDefault">${icon('Pencil')}编辑道具</button>`}</div>
     ${display.summary ? `<p class="hint">${esc(display.summary)}</p>` : ''}
     <dl class="product-facts">${fields([['物品种类',meta.category],['物品类型',item.item_type],['数量',`${item.quantity} ${item.unit}`],
       ['每次价格',`${meta.redeem_price} 狄隆`],['作者',meta.author || '未署名'],['世界',meta.world || '未指定'],

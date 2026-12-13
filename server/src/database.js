@@ -387,7 +387,10 @@ export function createRepository(db, reportLimit = 5) {
     adminOverview(days) {
       const entries = db.prepare(`SELECT COUNT(*) AS total,
         COUNT(CASE WHEN moderation_status = 'review' THEN 1 END) AS pending,
-        COUNT(CASE WHEN module = 'worldbook' THEN 1 END) AS worldbook
+        COUNT(CASE WHEN module = 'worldbook' THEN 1 END) AS worldbook,
+        COUNT(CASE WHEN module = 'workshop' AND moderation_status = 'published' THEN 1 END) AS workshop,
+        (SELECT COUNT(*) FROM default_items) AS defaults,
+        (SELECT COUNT(*) FROM resident_entries) AS resident
         FROM worldbook_entries`).get();
       const latest = db.prepare(`SELECT username, role, created_at FROM users
         ORDER BY created_at DESC, rowid DESC LIMIT 5`).all();

@@ -12,7 +12,7 @@
 - 主线道具由管理员发布到独立的 v2 商品目录，登录玩家可分批拉取，用于更新酒馆本地的系统默认世界书。
 - `/admin` v2 管理网站，支持桌面侧栏与手机底部导航，所有静态资源均由本服务提供；
 - 用户注册和登录；管理员可通过接口管理用户角色；
-- 世界书本体与普通工坊保留原条目同步接口，主线道具接口不接收世界书策略和原始内容。
+- 旧「世界书本体」的接口和数据仍保留，网页已撤下该入口和转移目标。主线道具由终端生成世界书正文和触发策略。
 - SQLite WAL 模式，适合单机轻量服务。
 
 ## 本机隔离测试（Node.js 22）
@@ -72,7 +72,9 @@ pm2 stop arcadia-item-workshop-v2
 5. 在服务器本机验证健康接口。为 v2 设置独立的 HTTPS 域名，反向代理到 `http://127.0.0.1:9191`，不需要对公网开放 9191。客户端填写 HTTPS 地址。
 6. 更新前先按下方说明备份现有 v2 数据库，再在 v2 仓库运行 `git pull --ff-only origin main`，按需更新依赖，仅重启 v2 进程并检查健康接口。
 
-管理网站仅通过受信任的 HTTPS 入口访问。`/admin` 显示 7/30 天注册与留言趋势、最近注册和待审核统计；`/admin/users` 支持搜索、封禁和权限管理；`/admin/content` 编辑世界书、工坊与审核队列；`/admin/chat` 管理留言与禁言。管理网站使用同源 HttpOnly Cookie，不依赖酒馆前端。
+管理网站仅通过受信任的 HTTPS 入口访问。`/admin` 显示 7/30 天注册与留言趋势、最近注册和待审核统计。`/admin/users` 支持搜索、封禁和权限管理。`/admin/content` 默认打开主线道具，可切换到常驻条目、创意工坊和审核队列。旧的 `?module=worldbook` 书签也打开主线道具。`/admin/chat` 管理留言与禁言。管理网站使用同源 HttpOnly Cookie，不依赖酒馆前端。
+
+总览中的内容条目数等于主线、常驻、已发布工坊三项之和，待审核单独显示。`/api/admin/overview` 保留 `entries.total` 和 `entries.worldbook` 的旧语义，并提供 `entries.defaults`、`entries.resident` 和 `entries.workshop`。
 
 首次启动时，如果数据库还没有用户，会使用 `ADMIN_USERNAME` 和 `ADMIN_PASSWORD` 自动创建管理员账号。后续普通用户可通过 `POST /api/auth/register` 注册。世界书模块接口为 `/api/worldbook`，创意工坊模块接口为 `/api/worldbook/workshop`，均需登录。
 
@@ -181,7 +183,9 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 ### 普通工坊与账号
 
-以下接口沿用现有账号登录和封禁检查。酒馆使用 `POST /api/auth/login` 返回的 `token`，请求头为 `Authorization: Bearer <token>`。普通工坊根路径为 `/api/worldbook/workshop`，与主世界书 `/api/worldbook` 分开。
+以下接口沿用现有账号登录和封禁检查。酒馆使用 `POST /api/auth/login` 返回的 `token`，请求头为 `Authorization: Bearer <token>`。普通工坊根路径为 `/api/worldbook/workshop`，与旧世界书 `/api/worldbook` 分开。
+
+完整的 v2 商品在工坊内检查重名。旧世界书和主线道具中的同名记录不阻止上传，工坊内同名或同 UID 的作品仍受保护。原始文本沿用旧版重名规则。后台按审核状态显示「已发布」或「待审核」，`enabled` 只控制世界书的默认开关。管理员修改工坊条目时携带 `ifUpdatedAt` 防止覆盖其他人的新版本。
 
 **两种分类筛选**：词库同步成功后可用 `GET /api/worldbook/workshop?productCategory=饰品&limit=10&offset=0`。`productCategory` 只接受上述 11 个大类，空值不筛选，未知值返回 400。优先按 v2 包内 `meta.category` 归类；无包、无可识别分类时退回外层 `category`。旧名称映射为「药品 → 消耗品」「特殊改造 → 改造」「商品、综合商品 → 道具」，其他同名分类直接匹配。分类索引在写入或更新时维护，列表先在 SQLite 筛选，再计数、排序和分页。
 
@@ -259,6 +263,12 @@ proxy_set_header X-Forwarded-For $remote_addr;
 ### 主线道具目录
 
 主线道具沿用 `/api/default-items` 路径和 `arcadia-item` v2 包格式。`meta.point_price` 固定为 0，单次兑换按 `meta.redeem_price` 校价。
+
+网页端从「内容管理 → 主线道具」点「新建主线道具」，或选中已有道具点「编辑道具」。物品资料使用当前分类词库，效果和触发词每行一条。「AI 须知」管理用法、使用场景、安全覆盖和 AI 指令。「发布信息」设置单次兑换价、来源世界、简介和标签。预览只在本页进行，点「确认发布」才提交。作者由服务器按当前管理员账号填写。
+
+网页和酒馆管理员面板共用商品 ID 和修订号。遇到修订冲突可点「核对新版」，逐项选取新版或草稿内容，再合并、预览和确认发布。发布后在酒馆兑换中心更新已收录的主线道具。常驻条目单独管理，旧世界书内容不会自动转成主线道具。
+
+后台以 `GET /api/default-items?locate=商品ID` 在一次读取中定位对应页。`locate` 优先于 `offset`，缺少该 ID 时按其排序插入位置取页，使用方须核对返回的 ID。小目录在网页内合并检索，超过 500 件后按页浏览和筛选。
 
 **读取**：`GET /api/default-items?limit=50&offset=0` 需要登录。返回 `{items, total, limit, offset, version}`，`items` 中每个元素直接是 `arcadia-item` v2 商品包，不是条目包装或 JSON 字符串。服务端固定每页最多 50 个，按 `meta.id` 升序排列，改名不影响顺序。`offset` 从 0 开始，越界返回空数组。`version` 是整个目录的非负整数，与单件的 `meta.revision`、格式版本 `version: 2` 不同。
 

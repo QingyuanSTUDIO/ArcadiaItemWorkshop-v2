@@ -141,6 +141,12 @@ test('default pages contain direct v2 packages in stable id order with a catalog
   assert.deepEqual(await page(0), { ...first, version: 52 });
   assert.deepEqual(await page(50), { ...first, items: [last], offset: 50, version: 52 });
   assert.deepEqual(await page(100), { ...first, items: [], offset: 100, version: 52 });
+  assert.deepEqual(await api(`${route}?locate=p150`, admin), await page(50));
+  assert.deepEqual(await api(`${route}?locate=p149&offset=50`, admin), await page(0));
+  await api(`${route}?locate=bad%20id`, admin, undefined, 400);
+  await api(`${route}?locate=p150`, '', undefined, 401);
+  const { entries } = await api('/api/admin/overview', admin);
+  assert.deepEqual(entries, { total: 0, worldbook: 0, pending: 0, workshop: 0, resident: 2, defaults: 51 });
 });
 
 test('default publication accepts only bounded v2 data, fixed vocabulary and plain text', async t => {

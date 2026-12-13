@@ -313,7 +313,7 @@ function sendFile(res, filename, contentType) {
 }
 
 const adminFiles = new Map([
-  ...['shell', 'overview', 'users', 'content', 'chat'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
+  ...['shell', 'overview', 'users', 'content', 'default-editor', 'chat'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
   ['admin.css', 'text/css; charset=utf-8'], ['icons.svg', 'image/svg+xml'],
   ['landscape.png', 'image/png'], ['crest.png', 'image/png'], ['portraits.png', 'image/png'],
 ]);
@@ -594,6 +594,9 @@ async function handle(req, res, direct = false) {
         const now = new Date().toISOString();
         const existing = body.id ? repository.getWorldbookEntry(String(body.id)) : null;
         if (body.id && !existing) return send(req, res, 404, { error: '条目已不存在，请刷新' });
+        if (existing && body.ifUpdatedAt !== undefined && existing.updatedAt !== body.ifUpdatedAt) {
+          return send(req, res, 409, { error: '条目已被更新，请保留当前修改并刷新核对' });
+        }
         if ((existing && existing.module !== module) || (!existing && requestedModule === 'review')) {
           return send(req, res, 409, { error: '请通过分区操作调整所属区域' });
         }
@@ -661,7 +664,9 @@ async function handle(req, res, direct = false) {
       const user = requireUserWithBan(req, res); if (!user) return;
       if (req.method === 'GET') {
         const offset = parseInteger(url.searchParams.get('offset'), 0, 0, Number.MAX_SAFE_INTEGER);
-        return send(req, res, 200, repository.pageDefaultItems(offset));
+        const locate = url.searchParams.get('locate');
+        if (locate !== null && !/^[\w.-]{1,96}$/.test(locate)) throw new ValidationError('主线道具 ID 不合法');
+        return send(req, res, 200, repository.pageDefaultItems(offset, locate));
       }
       if (!isAdminUser(user)) return send(req, res, 403, { error: '仅管理员可发布主线道具' });
       const result = repository.publishDefaultItem(user.id, await readBody(req));

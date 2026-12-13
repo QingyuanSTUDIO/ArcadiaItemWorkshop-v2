@@ -82,10 +82,16 @@ $('nav').innerHTML = Object.entries(routes).map(([key,[title,short,symbol,href]]
 $('title').textContent = name;
 $('trail').innerHTML = `管理后台 ${icon('ChevronRight')} <strong>${name}</strong>`;
 $('logout').innerHTML = icon('LogOut');
+let editorState;
+export function guardLogout(state) { editorState = state; }
 $('logout').onclick = async () => {
-  if (!await confirmAction('退出登录', '将结束当前管理会话。', '退出登录', false)) return;
+  if (editorState?.saving()) return;
+  const dirty = editorState?.dirty();
+  const message = dirty ? '当前条目有未保存的修改，退出后将丢失。' : '将结束当前管理会话。';
+  if (!await confirmAction('退出登录', message, '退出登录', !!dirty)) return;
   await busy($('logout'), async () => {
     await api('auth/logout', {});
+    editorState?.discard();
     location.replace('/admin');
   });
 };

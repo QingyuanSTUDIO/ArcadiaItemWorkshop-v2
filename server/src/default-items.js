@@ -22,9 +22,12 @@ export function createDefaultItemStore(db, readVocabulary) {
   const summary = db.prepare(`SELECT version, (SELECT COUNT(*) FROM default_items) AS total
     FROM default_item_catalog WHERE singleton = 1`);
   const products = db.prepare('SELECT package_json FROM default_items ORDER BY id LIMIT ? OFFSET ?').pluck();
-  const page = db.transaction((offset = 0) => {
+  const position = db.prepare('SELECT COUNT(*) FROM default_items WHERE id < ?').pluck();
+  const page = db.transaction((offset = 0, locate = null) => {
     const limit = 50;
     const { version, total } = summary.get();
+    // Locate a just-published ID in the same snapshot as the page, even after concurrent inserts.
+    if (locate !== null) offset = Math.floor(position.get(locate) / limit) * limit;
     const items = products.all(limit, offset).map(json => JSON.parse(json));
     return { items, total, limit, offset, version };
   });

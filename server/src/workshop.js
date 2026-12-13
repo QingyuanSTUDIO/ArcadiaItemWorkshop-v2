@@ -77,7 +77,7 @@ export function createWorkshop(db, entryRow, points, readVocabulary) {
   }
 
   const save = db.transaction(entry => {
-    validateWorkshopContent(entry.content, readVocabulary());
+    const product = validateWorkshopContent(entry.content, readVocabulary());
     const { id, authorId, name, uid, worldbookName, createOnly, ifUpdatedAt } = entry;
     if ((createOnly && id) || (!id && ifUpdatedAt !== undefined)) return { kind: 'conflict' };
     const fields = 'id, author_id, worldbook_name, uid, updated_at';
@@ -87,7 +87,9 @@ export function createWorkshop(db, entryRow, points, readVocabulary) {
     if (original && (original.uid !== uid || original.worldbook_name !== worldbookName || original.updated_at !== ifUpdatedAt)) {
       return { kind: 'conflict' };
     }
-    if (db.prepare(`SELECT 1 FROM worldbook_entries WHERE module = 'worldbook' AND name = ?`).get(name)) {
+    // Only legacy raw entries share a namespace with the original worldbook. A validated
+    // v2 product has its own ID and a separate destination in the terminal.
+    if (!product?.item?.item_type && db.prepare(`SELECT 1 FROM worldbook_entries WHERE module = 'worldbook' AND name = ?`).get(name)) {
       return { kind: 'reserved' };
     }
     const matches = db.prepare(`SELECT ${fields} FROM worldbook_entries WHERE module = 'workshop' AND name = ? LIMIT 2`).all(name);

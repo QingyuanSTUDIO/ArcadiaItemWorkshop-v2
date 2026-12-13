@@ -33,9 +33,15 @@ async function check() {
       'X-Real-IP':ip, ...(token && {Authorization:`Bearer ${token}`})},body:JSON.stringify(data)});
     assert.ok(r.ok,`${url}: ${r.status}`); return r.json();
   };
+  const get = async path => {
+    const response = await page.request.get(`${base}/api/${path}`, {maxRedirects:0});
+    assert.equal(response.status(), 200, path);
+    return response.json();
+  };
   try {
     await once(child.stdout,'data',{signal:AbortSignal.timeout(8000)});
     const admin = await post('admin/login',{username:'admin',password});
+    const asAdmin = (path, body) => post(path,body,admin.token);
     const names = ['Moonlit','Mira','Sora','Vega','Orion','Lumen','daybreak','Traveler_0123456789abcdefghijklm'];
     const greetings = ['北岸的集市今天开放了，有人一起去吗？','刚刚整理了新的世界书。','想在工坊里找一张星图。','收到，稍后在钟楼见。'];
     for (const [index,username] of names.entries()) {
@@ -47,8 +53,14 @@ async function check() {
         await post('chat/messages',{content:greetings[index]},token,ip);
       }
     }
-    for (const [id,name] of ['远行者手记','海风旧信','月光集市','城门守望'].entries()) {
-      await post('admin/worldbook',{name, uid:'arc-'+id,worldbookName:'阿卡狄亚',category:'商品',content:'海风从塔楼的窗边吹过。\n\n晨光初现，远处的港口传来第一声钟响。',strategy:{type:'selective',keys:['钟楼','港口']},position:{type:'after_character_definition',order:100}},admin.token);
+    // Keep a legacy record separate from the editable workshop fixtures.
+    const {item:legacy} = await asAdmin('admin/worldbook',{module:'worldbook',name:'旧版港口手稿',uid:'old-port',
+      worldbookName:'旧版世界书',content:'仅保留在旧接口中的手稿。'});
+    const workshop = ['远行者手记','海风旧信','月光集市','城门守望'];
+    for (const [id,name] of workshop.entries()) {
+      await asAdmin('admin/worldbook',{module:'workshop',name,uid:'arc-'+id,worldbookName:'阿卡狄亚',category:'商品',
+        content:'海风从塔楼的窗边吹过。\n\n晨光初现，远处的港口传来第一声钟响。',
+        strategy:{type:'selective',keys:['钟楼','港口']},position:{type:'after_character_definition',order:100}});
     }
     browser = await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHANNEL && {channel:process.env.PLAYWRIGHT_CHANNEL})});
     page = await browser.newPage({ viewport:{width:1440,height:900},locale:'zh-CN',extraHTTPHeaders:{'X-Real-IP':'192.0.2.1'}});
@@ -72,7 +84,7 @@ async function check() {
           width:document.documentElement.scrollWidth,
           icons:[...document.querySelectorAll('svg.ico')].filter(el=>el.getClientRects().length>0).some(el=>el.getBBox().width>0),
           version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.16'),
-          fits:[...document.querySelectorAll('.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button, #defaultDetail, .resident-form footer')].every(el=>el.scrollWidth <= el.clientWidth+1),
+          fits:[...document.querySelectorAll('.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button, #defaultDetail, .defaults #entryForm, .defaults footer, .resident-form footer')].every(el=>el.scrollWidth <= el.clientWidth+1),
         }));
         assert.ok(layout.width<=width+1,`${name} ${width}: ${layout.width}`);
         assert.ok(layout.version && layout.icons,`${name} ${width}: version or icons missing`);
@@ -86,8 +98,9 @@ async function check() {
         }
         if (focus && width < 700) {
           const visible = await page.locator(action || (focus === '#chatTabs' ? '#saveAnnouncement' : '#runCleanup')).evaluate(el => {
-            const {top,bottom} = el.getBoundingClientRect();
-            return top >= 0 && bottom <= document.querySelector('#nav').getBoundingClientRect().top;
+            const {top,bottom,left,right,width,height} = el.getBoundingClientRect();
+            return width > 0 && height > 0 && left >= 0 && right <= innerWidth + 1 &&
+              top >= 0 && bottom <= document.querySelector('#nav').getBoundingClientRect().top;
           });
           assert.ok(visible, `${name} ${width}: actions behind navigation`);
         }
@@ -113,23 +126,10 @@ async function check() {
     await page.locator('#users .red').waitFor({state:'hidden'});
     await click('#nav a[href="/admin"]'); await wait('.chart'); await shot('overview');
     await page.selectOption('#range','30'); await page.waitForFunction(()=>document.querySelectorAll('.chart g').length===30);
-    await click('#nav a[href="/admin/content"]'); await wait('#content'); await shot('content');
-    await page.setViewportSize({width:390,height:844});
-    await page.locator('#content').evaluate(el=>el.scrollIntoView({block:'center'}));
-    assert.ok(await page.evaluate(()=>document.querySelector('#save').getBoundingClientRect().bottom <= document.querySelector('#nav').getBoundingClientRect().top));
-    await page.setViewportSize({width:1440,height:900});
-    await page.fill('#name','云港来信'); await page.fill('#uid','new-uid'); await page.uncheck('#enabled');
-    await click('[data-section="workshop"]'); await click('#confirmDialog [value="cancel"]');
-    assert.equal(await page.inputValue('#name'),'云港来信');
-    await click('#save'); await wait('#entries button:has-text("云港来信")');
-    await page.reload(); await wait('#entries button:has-text("云港来信")'); await click('#entries button:has-text("云港来信")');
-    assert.equal(await page.isChecked('#enabled'),false); assert.equal(await page.inputValue('#uid'),'new-uid');
-    await click('#add'); await page.fill('#name','重复编号'); await page.fill('#wb','阿卡狄亚'); await page.fill('#uid','new-uid'); await click('#save');
-    await wait('#entryError:not(:empty)'); assert.match(await page.innerText('#entryError'),/UID/);
-    await click('#cancel'); await click('#yes');
-    const asAdmin = (path, body) => post(path,body,admin.token);
+    await checkDefaults(page, click, wait, shot, base, asAdmin, get);
     await checkResidents(page, click, wait, shot, base, asAdmin);
-    await checkDefaults(page, click, wait, shot, base, asAdmin);
+    await checkWorkshop(page, click, wait, shot, base, get, workshop);
+    assert.deepEqual((await get('admin/worldbook?module=worldbook')).items,[legacy], 'legacy worldbook changed');
     await checkVocabulary(page, click, wait, shot, base, asAdmin);
     await click('#nav a[href="/admin/chat"]');
     await wait('[data-status]'); await shot('chat');
@@ -137,7 +137,7 @@ async function check() {
     await page.setViewportSize({width:390,height:844}); await click('#usersTab'); await wait('[data-mute]');
     await click('[data-mute]'); await page.fill('#reason','隔离测试'); await click('#muteSubmit'); await wait('[data-unmute]');
     await click('[data-unmute]'); await click('#yes'); await page.locator('[data-unmute]').waitFor({state:'hidden'});
-    await checkChatSettings(page, click, wait, shot, base, asAdmin);
+    await checkChatSettings(page, click, wait, shot, base, asAdmin, get);
     await click('#logout'); await click('#yes'); await wait('#loginBtn');
     assert.deepEqual(errors,[]);
     console.log('PASS admin v2.16 login, users, actions, overview, editor, residents, defaults, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
@@ -150,11 +150,67 @@ async function check() {
   }
 }
 
+async function checkWorkshop(page, click, wait, shot, base, get, seeds) {
+  const open = async section => {
+    await click(`[data-section="${section}"]`);
+    await wait(`#modules [data-section="${section}"][aria-pressed=true]`);
+    await wait('#panel:not([inert]) #transfer');
+    assert.equal(page.url(), `${base}/admin/content?module=${section}`);
+    const options = await page.locator('#target option').evaluateAll(all => all.map(o => [o.value,o.textContent]));
+    assert.deepEqual(options, section === 'workshop' ? [['review','审核队列']] : [['workshop','创意工坊']]);
+  };
+  await open('workshop');
+  assert.deepEqual((await page.locator('#entries b').allTextContents()).sort(), [...seeds].sort());
+  await shot('content');
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#content').evaluate(el=>el.scrollIntoView({block:'center'}));
+  assert.ok(await page.evaluate(()=>document.querySelector('#save').getBoundingClientRect().bottom <= document.querySelector('#nav').getBoundingClientRect().top));
+  await page.setViewportSize({width:1440,height:900});
+  await page.fill('#name','云港来信'); await page.fill('#uid','new-uid'); await page.uncheck('#enabled');
+  await click('[data-section="review"]'); await click('#confirmDialog [value="cancel"]');
+  assert.equal(await page.inputValue('#name'),'云港来信');
+  const [save] = await Promise.all([page.waitForResponse(`${base}/api/admin/worldbook`), click('#save')]);
+  assert.equal(save.status(),200);
+  assert.equal(save.request().postDataJSON().module,'workshop');
+  const {item} = await save.json();
+  await wait('#entries button:has-text("云港来信")');
+  await page.reload(); await click('#entries button:has-text("云港来信")');
+  assert.equal(await page.isChecked('#enabled'),false); assert.equal(await page.inputValue('#uid'),'new-uid');
+  await click('#add'); await page.fill('#name','重复编号'); await page.fill('#wb','阿卡狄亚'); await page.fill('#uid','new-uid'); await click('#save');
+  await wait('#entryError:not(:empty)'); assert.match(await page.innerText('#entryError'),/UID/);
+  await click('#cancel'); await click('#yes'); await wait('#transfer');
+  await click('#entries button:has-text("云港来信")');
+
+  const move = async targetModule => {
+    assert.equal(await page.inputValue('#target'), targetModule);
+    await click('#transfer'); await wait('#confirmDialog[open]');
+    const [res] = await Promise.all([page.waitForResponse(`${base}/api/admin/worldbook/${item.id}/transfer`), click('#yes')]);
+    assert.equal(res.status(),200);
+    assert.equal(res.request().postDataJSON().targetModule,targetModule);
+    assert.equal((await res.json()).item.moderationStatus, targetModule === 'review' ? 'review' : 'published');
+    await page.locator('#entries button:has-text("云港来信")').waitFor({state:'detached'});
+    await open(targetModule);
+    await click('#entries button:has-text("云港来信")');
+    assert.equal(await page.inputValue('#uid'),'new-uid');
+  };
+  await move('review');
+  assert.ok(await page.isHidden('#add'));
+  const content = '钟楼旁的信箱每天傍晚收信。';
+  await page.fill('#content',content);
+  const [review] = await Promise.all([page.waitForResponse(`${base}/api/admin/worldbook`), click('#save')]);
+  assert.equal(review.status(),200);
+  assert.equal(review.request().postDataJSON().module,'review');
+  assert.equal((await review.json()).item.moderationStatus,'review');
+  await wait('#entryForm:not([inert]) #transfer');
+  await move('workshop');
+  assert.equal(await page.inputValue('#content'),content);
+  assert.equal(await page.locator('#entries button').count(),seeds.length);
+  assert.deepEqual((await get('admin/worldbook?module=review')).items,[]);
+  console.log('PASS workshop seeds, edits, duplicate UID, review, return to published and transfer targets');
+}
+
 async function checkResidents(page, click, wait, shot, base, post) {
   const path = 'resident-entries', url = `${base}/api/${path}`;
-  await wait('#transfer');
-  assert.deepEqual(await page.locator('#modules button').allTextContents(), ['世界书本体','创意工坊','审核队列','常驻条目','主线道具']);
-  assert.deepEqual(await page.locator('#target option').allTextContents(), ['创意工坊','审核队列']);
   const requests = [];
   const listen = req => { if (req.url().startsWith(base+'/api/') && !req.url().endsWith('/auth/me')) requests.push(req); };
   page.on('request', listen);
@@ -270,14 +326,28 @@ async function checkResidents(page, click, wait, shot, base, post) {
   console.log('PASS resident entries: deep link, isolation, seeds, validation, unsaved edits, mobile save, duplicate, create, 409, compare, reconfirm and reload');
 }
 
-async function checkDefaults(page, click, wait, shot, base, post) {
-  const route = 'default-items', url = `${base}/api/${route}?limit=50&offset=`;
-  const reads = [];
-  const listen = req => { if (req.url().startsWith(base+'/api/') && !req.url().endsWith('/auth/me')) reads.push(req); };
+async function checkDefaults(page, click, wait, shot, base, post, get) {
+  const route = 'default-items', endpoint = `${base}/api/${route}`;
+  const reads = [], writes = [];
+  const listen = req => {
+    if (!req.url().startsWith(base+'/api/')) return;
+    if (req.method() === 'GET') reads.push(new URL(req.url()));
+    else writes.push(req.url());
+  };
   page.on('request',listen);
-  await click('[data-section="defaults"]');
-  await wait('.defaults #entries .empty');
-  assert.equal(page.url(),base+'/admin/content?module=defaults');
+  const landing = async () => {
+    await wait('.defaults #entries .empty');
+    assert.equal(page.url(),base+'/admin/content?module=defaults');
+    assert.deepEqual(await page.locator('#modules button').evaluateAll(all => all.map(b => [b.dataset.section,b.textContent.trim()])),
+      [['defaults','主线道具'],['resident','常驻条目'],['workshop','创意工坊'],['review','审核队列']]);
+    assert.equal(await page.locator('[data-section="worldbook"], a[href*="module=worldbook"]').count(),0);
+    assert.equal((await page.innerText('#add')).trim(),'新建主线道具');
+  };
+  await click('#nav a:is([href="/admin/content"],[href="/admin/content?module=defaults"])');
+  await landing();
+  // A bare link and an obsolete bookmark must not open the legacy editor.
+  await page.goto(base+'/admin/content'); await landing();
+  await page.goto(base+'/admin/content?module=worldbook'); await landing();
   assert.equal(await page.innerText('#count'),'共 0 件');
   assert.equal(await page.innerText('#catalogVersion'),'目录版本 0');
   const publish = (id, name, category, type, quality, price, extra = {}) => post(route, {expectedRevision:0, item:{
@@ -297,18 +367,18 @@ async function checkDefaults(page, click, wait, shot, base, post) {
   const newest = await post(route, {expectedRevision:1,item:{...echo.item,meta:{...echo.item.meta,revision:2}}});
   await page.reload(); await wait('#defaultDetail');
   assert.equal(await page.innerText('#modules [aria-pressed="true"]'),'主线道具');
-  assert.match(await page.textContent('#catalogHint'),/主线道具库.*酒馆终端.*管理员面板.*发布.*编辑/);
+  assert.equal((await page.innerText('#editDefault')).trim(),'编辑道具');
   assert.equal(await page.innerText('#catalogVersion'),`目录版本 ${newest.version}`);
   assert.equal(await page.innerText('#count'),'共 4 件');
-  assert.equal(await page.locator('#add, #books, #entryForm, #editor :is(input,textarea,select,button), #target, #remove, #save, #transfer, #reactions').count(),0);
+  assert.equal(await page.locator('#books, #entryForm, #target, #remove, #save, #transfer, #reactions').count(),0);
   assert.doesNotMatch(await page.innerText('#panel'),/点赞|点踩|举报|删除|转移|保存到分区/);
   const detail = await page.innerText('#defaultDetail');
-  for (const value of ['回音石','道具','工具','非凡','2 枚','12 狄隆','admin','阿卡狄亚','base.echo-stone','北岸的月光集市','留声石','松手停止','记录鸟鸣','收集沿途','只读',...echo.item.item.effect]) {
+  for (const value of ['回音石','道具','工具','非凡','2 枚','12 狄隆','admin','阿卡狄亚','base.echo-stone','北岸的月光集市','留声石','松手停止','记录鸟鸣','收集沿途',...echo.item.item.effect]) {
     assert.ok(detail.includes(value),`missing ${value}`);
   }
   assert.equal(await page.innerText('#defaultDetail dt:text-is("修订号") + dd'),'2');
   await shot('defaults');
-  await shot('defaults-detail','#defaultDetail','#defaultDetail summary');
+  await shot('defaults-detail','#defaultDetail','#editDefault');
   await page.setViewportSize({width:390,height:844});
   await click('#entries button:has-text("月光船票")'); await wait('#defaultDetail h2:text-is("月光船票")');
   for (const [term, expected] of [['纪念品','月光船票'],['书籍','北岸旅人手记'],['道具 钥匙','潮汐钥匙'],['ADMIN ECHO-STONE','回音石']]) {
@@ -320,16 +390,20 @@ async function checkDefaults(page, click, wait, shot, base, post) {
   assert.equal(await page.locator('#defaultDetail').count(),0);
   await page.fill('#query','');
   await page.setViewportSize({width:1440,height:900});
-  // Real offset=50 and a unique type on page two. No private database access or UI writes.
-  for (let i=0;i<46;i++) await publish(`demo.${i}`,`旅行手记 ${i}`,'道具','书籍','普通',1);
+  assert.equal(writes.length,0,'browsing must not write');
+  await checkDefaultEditor(page, click, wait, shot, endpoint, post, get, writes);
+
+  // Four seeds plus one UI creation. Keep a unique type on the real second page.
+  for (let i=5;i<50;i++) await publish(`demo.${i}`,`旅行手记 ${i}`,'道具','书籍','普通',1);
   await publish('z.last','星光邮笺','纪念品','礼物','稀有',0);
-  await Promise.all([page.waitForResponse(url+50),click('#reload')]);
+  const secondPage = u => u.origin === base && u.pathname === '/api/default-items' && u.searchParams.get('offset') === '50';
+  await Promise.all([page.waitForResponse(r => secondPage(new URL(r.url()))),click('#reload')]);
   await wait('#count:text-is("共 51 件")');
   await page.fill('#query','纪念品 礼物');
   assert.equal(await page.innerText('#defaultDetail h2'),'星光邮笺');
   assert.match(await page.innerText('#defaultDetail'),/0 狄隆/);
   // A simultaneous publication must not splice two versions or replace the last good result.
-  await page.route(url+50, async r => {
+  await page.route(secondPage, async r => {
     await publish('base.new','北岸来信','纪念品','信物','普通',5);
     await r.continue();
   }, {times:1});
@@ -337,19 +411,222 @@ async function checkDefaults(page, click, wait, shot, base, post) {
   assert.equal(await page.innerText('#defaultDetail h2'),'星光邮笺');
   assert.equal(await page.inputValue('#query'),'纪念品 礼物');
   // Exercise the bounded search fallback against real pages in this process's memory DB.
-  for (let i=46;i<495;i++) await publish(`demo.${i}`,`旅行手记 ${i}`,'道具','书籍','普通',1);
+  for (let i=52;i<501;i++) await publish(`demo.${i}`,`旅行手记 ${i}`,'道具','书籍','普通',1);
   await click('#reload'); await wait('#count:text-is("共 501 件")');
   assert.equal(await page.locator('#entries button').count(),50);
   assert.match(await page.getAttribute('#query','placeholder'),/本页/);
   assert.equal(await page.innerText('#page'),'1 / 11');
   await click('#next'); await wait('#page:text-is("2 / 11")');
   await click('#prev'); await wait('#page:text-is("1 / 11")');
+  // The first 50 change after a concurrent insertion. An update must follow its ID.
+  const last = await page.locator('#entries button').last().locator('b').innerText();
+  await page.locator('#entries button').last().click();
+  await click('#editDefault');
+  await page.fill('#entryForm [name=origin]','第二页仍能找到');
+  await click('#next'); await click('#confirmDialog [value=cancel]');
+  assert.equal(await page.inputValue('#entryForm [name=origin]'),'第二页仍能找到');
+  await publish('a.first','晨光信笺','纪念品','礼物','稀有',1);
+  await click('#previewDefault'); await click('#publishDefault');
+  await wait('#page:text-is("2 / 11")'); await wait('#editDefault');
+  assert.equal(await page.innerText('#defaultDetail h2'), last);
+  assert.equal(await page.innerText('#entries [aria-pressed=true] b'),last);
+  assert.match(await page.innerText('#defaultDetail'),/第二页仍能找到/);
   page.off('request',listen);
-  assert.ok(reads.every(req=>req.method()==='GET' && [url+0,url+50].includes(req.url())));
-  await click('[data-section="worldbook"]'); await wait('#transfer');
-  assert.deepEqual(await page.locator('#target option').allTextContents(),['创意工坊','审核队列']);
-  assert.equal(await page.locator('#entries button').count(),4);
-  console.log('PASS mainline items: published HTTP catalog, read-only, details, category/type search, version change, 501-item pagination and isolation');
+  for (const u of reads) {
+    if (['/api/auth/me','/api/workshop/vocabulary'].includes(u.pathname)) continue;
+    assert.equal(u.pathname,'/api/default-items',u.href);
+    assert.ok(['0','50'].includes(u.searchParams.get('offset') || '0'),u.href);
+  }
+  assert.equal(writes.length,5,'only the five explicit publication attempts may write');
+  console.log('PASS mainline items: landing, details, category/type search, version change, 501-item pagination and isolation');
+}
+
+async function checkDefaultEditor(page, click, wait, shot, endpoint, post, get, writes) {
+  const catalog = () => get('default-items?limit=50&offset=0');
+  let saved = await catalog(), attempts = 0;
+  const unchanged = async () => {
+    assert.deepEqual(await catalog(),saved,'the published catalog changed');
+    assert.equal(writes.length,attempts,'unexpected write outside an explicit publish');
+  };
+  const field = key => page.locator(`#entryForm [name="${key}"]`);
+  const tab = key => click(`#entryForm [data-product-tab="${key}"]`);
+  const values = async (fields, fill = false) => {
+    for (const [key,value] of Object.entries(fields)) {
+      const input = field(key);
+      const text = Array.isArray(value) ? value.join('\n') : String(value);
+      if (fill && await input.inputValue() !== text) {
+        if (await input.evaluate(el => el.tagName === 'SELECT')) await input.selectOption(text);
+        else await input.fill(text);
+      }
+      assert.equal(await input.inputValue(),text,key);
+    }
+  };
+  // Read the same controls again after tab changes, returning from preview and reloading.
+  const form = async ({meta,item,lore,display}, fill = false) => {
+    await tab('item');
+    await values({category:meta.category,...item,slot:item.slot === '无具体部位' ? '' : item.slot || ''},fill);
+    await tab('lore'); await values(lore,fill);
+    await tab('display');
+    await values({world:meta.world,redeem_price:meta.redeem_price,...display},fill);
+    const selected = () => page.locator('#entryForm [name=tags]:checked').evaluateAll(all => all.map(el => el.value).sort());
+    if (fill) {
+      for (const tag of await selected()) {
+        if (!meta.tags.includes(tag)) await page.uncheck(`#entryForm [name=tags][value="${tag}"]`);
+      }
+      for (const tag of meta.tags) await page.check(`#entryForm [name=tags][value="${tag}"]`);
+    }
+    assert.deepEqual(await selected(),[...meta.tags].sort());
+  };
+  const cancel = async () => {
+    await click('#cancelDefault'); await wait('#confirmDialog[open]'); await click('#yes');
+    await page.locator('#entryForm').waitFor({state:'hidden'});
+    await wait('#editDefault'); await unchanged();
+  };
+  const checkPreview = async draft => {
+    await wait('#backDefault:enabled');
+    assert.equal(await page.innerText('#defaultDetail h2'),draft.item.item_name);
+    const detail = await page.innerText('#defaultDetail');
+    for (const value of [...draft.item.effect,...draft.lore.keywords,draft.display.summary]) {
+      assert.ok(detail.includes(value),`preview missing ${value}`);
+    }
+    await unchanged();
+  };
+  const preview = async draft => {
+    await click('#previewDefault'); await wait('#publishDefault:enabled'); await checkPreview(draft);
+  };
+  const publish = async (draft, previous, error) => {
+    const revision = previous?.meta.revision ?? 0;
+    const [res] = await Promise.all([
+      page.waitForResponse(r => r.url() === endpoint && r.request().method() === 'POST'),
+      click('#publishDefault'),
+    ]);
+    const data = await res.json();
+    assert.equal(res.status(),error ? 409 : 200,data.error);
+    attempts++;
+    assert.equal(writes.length,attempts,'publish must send exactly one request');
+    assert.equal(writes.at(-1),endpoint);
+    const {expectedRevision,item:pack} = res.request().postDataJSON();
+    assert.equal(expectedRevision,revision);
+    assert.equal(pack.format,'arcadia-item'); assert.equal(pack.version,2);
+    assert.match(pack.meta.id,/^[\w.-]{1,96}$/);
+    if (previous) assert.equal(pack.meta.id,previous.meta.id);
+    assert.equal(pack.meta.revision,revision+1);
+    assert.equal(pack.meta.point_price,0);
+    for (const [group,fields] of Object.entries(draft)) {
+      for (const [key,value] of Object.entries(fields)) {
+        if (key === 'tags') assert.deepEqual([...pack.meta.tags].sort(),[...value].sort());
+        else assert.deepEqual(pack[group][key],value,`${group}.${key}`);
+      }
+    }
+    if (error) {
+      assert.match(data.error,error);
+      await wait('#entryError:not(:empty)'); await checkPreview(draft);
+      return;
+    }
+    assert.deepEqual(data.item,{...pack,meta:{...pack.meta,author:'admin'}});
+    assert.equal(data.version,saved.version+1);
+    await wait(`#catalogVersion:text-is("目录版本 ${data.version}")`);
+    await wait(`#defaultDetail h2:text-is("${draft.item.item_name}")`);
+    await wait('#editDefault');
+    const current = await catalog();
+    assert.equal(current.version,data.version);
+    assert.equal(current.total,saved.total+(previous ? 0 : 1));
+    assert.deepEqual(current.items.find(p => p.meta.id === pack.meta.id),data.item);
+    saved = current;
+    return data.item;
+  };
+
+  await click('#entries button:has-text("回音石")'); await click('#editDefault');
+  await values({item_name:'回音石',item_type:'工具',quantity:2});
+  await field('item_name').fill('未发布的回音石');
+  await page.fill('#query','月光船票');
+  assert.deepEqual(await page.locator('#entries b').allTextContents(),['月光船票']);
+  await values({item_name:'未发布的回音石',quantity:2});
+  for (const action of ['#entries button','#reload','#add','[data-section=resident]','#logout','#cancelDefault']) {
+    await click(action); await click('#confirmDialog[open] [value=cancel]');
+    await values({item_name:'未发布的回音石',quantity:2});
+  }
+  await page.fill('#query','');
+  await cancel();
+  await click('#entries button:has-text("回音石")'); await wait('#defaultDetail h2:text-is("回音石")');
+
+  await click('#add'); await wait('#entryForm [name=item_name]');
+  assert.deepEqual(await page.locator('#entryForm [data-product-tab]').evaluateAll(all => all.map(el => el.dataset.productTab)),
+    ['item','lore','display']);
+  await values({item_name:'',category:'道具',item_type:'',slot:'',quantity:1,quality:'普通'});
+  await click('#previewDefault'); await wait('#entryError:has-text("物品名称")');
+  await field('item_name').fill('旅行日志');
+  await click('#previewDefault'); await wait('#entryError:has-text("物品类型")');
+  await field('item_type').selectOption('工具'); await field('effect').fill('两条；效果');
+  await click('#previewDefault'); await wait('#entryError:has-text("分号")');
+  await unchanged();
+  await tab('display'); await values({redeem_price:0});
+  const lamp = {
+    meta:{category:'道具',world:'北岸',tags:['探索','记忆'],redeem_price:0},
+    item:{item_name:'引航雾灯',item_type:'工具',quality:'普通',quantity:3,unit:'盏',effect:['照亮脚下的小路。','标记最近的码头。']},
+    lore:{keywords:['雾灯','引航'],mechanism_usage:'转动灯罩。\n松手后保持亮度。'},
+    display:{summary:'给夜航者的便携灯。',author_note:'记得按时归还。',cover:'lamp.png'},
+  };
+  await form(lamp,true); await tab('item');
+  await shot('defaults-new','#entryForm','#previewDefault');
+  await preview(lamp); await click('#backDefault'); await form(lamp);
+  await preview(lamp);
+  await page.setViewportSize({width:390,height:844});
+  const created = await publish(lamp);
+  await page.setViewportSize({width:1440,height:900});
+  await page.reload(); await click('#entries button:has-text("引航雾灯")');
+  await click('#editDefault'); await form(lamp);
+
+  const brooch = {
+    meta:{category:'饰品',world:'云港',tags:['饰品','魔法'],redeem_price:37},
+    item:{item_name:'星辉胸针',item_type:'胸针',quality:'史诗',slot:'无具体部位',quantity:1,unit:'枚',
+      form:'银色星芒',wear_state:'别在衣襟',durability:'98',item_attr:'微光',origin:'云港灯塔',price:'十枚银币',
+      effect:['夜间发出柔光。','靠近港口时闪烁。']},
+    lore:{keywords:['星辉','领针'],mechanism_usage:'轻触星芒。\n再次触碰即可熄灭。',scenarios:'夜间进港。',
+      safety_override:'白昼不发光。',ai_directive:'仅在佩戴时描述光芒。'},
+    display:{summary:'指引归途的胸针。',author_note:'献给每一位旅人。',cover:'star.png'},
+  };
+  const duplicate = {...brooch,item:{...brooch.item,item_name:'月光船票'}};
+  await form(duplicate,true);
+  await shot('defaults-display','#entryForm','#previewDefault');
+  await preview(duplicate); await publish(duplicate,created,/同名/);
+  assert.match(await page.innerText('#entryError'),/同名/);
+  await click('#backDefault'); await form(duplicate);
+  await tab('item'); await field('item_name').fill(brooch.item.item_name);
+  await tab('lore'); await shot('defaults-lore','#entryForm','#previewDefault');
+  await preview(brooch); await shot('defaults-preview','#entryForm','#publishDefault');
+  const edited = await publish(brooch,created);
+  await page.reload(); await click('#entries button:has-text("星辉胸针")');
+  assert.equal(await page.innerText('#defaultDetail dt:text-is("修订号") + dd'),'2');
+  await click('#editDefault'); await form(brooch);
+
+  // Advance the same ID via a second authenticated HTTP client while preview is open.
+  const local = {...brooch,lore:{...brooch.lore,mechanism_usage:'草稿中保留的用法。\n不覆盖新版。'}};
+  await tab('lore'); await field('mechanism_usage').fill(local.lore.mechanism_usage);
+  await preview(local);
+  const other = await post('default-items',{expectedRevision:2,item:{...edited,meta:{...edited.meta,revision:3},
+    lore:{...edited.lore,mechanism_usage:'另一位管理员发布的用法。'}}});
+  assert.equal(other.version,saved.version+1);
+  saved = await catalog();
+  assert.deepEqual(saved.items.find(p => p.meta.id === edited.meta.id),other.item);
+  await publish(local,edited,/修订号/);
+  await wait('#compareDefault:enabled');
+  assert.equal((await page.innerText('#compareDefault')).trim(),'核对新版');
+  await shot('defaults-conflict','#entryError','#backDefault');
+  await click('#backDefault'); await form(local);
+  await click('#previewDefault'); await click('#compareDefault'); await wait('#defaultConflict[open]');
+  const diff = page.locator('#defaultConflict fieldset');
+  assert.equal(await diff.count(),1);
+  assert.ok((await diff.innerText()).includes(other.item.lore.mechanism_usage));
+  assert.ok((await diff.innerText()).includes(local.lore.mechanism_usage));
+  await shot('defaults-compare');
+  await click('#defaultConflict [value=draft]'); await click('#defaultConflict [value=apply]');
+  await wait('#entryForm:not([inert]) #previewDefault'); await form(local); await unchanged();
+  await preview(local); assert.equal(await page.innerText('#defaultDetail dt:text-is("修订号") + dd'),'4');
+  await click('#backDefault'); await cancel();
+  await page.reload(); await click('#entries button:has-text("星辉胸针")');
+  assert.ok((await page.innerText('#defaultDetail')).includes(other.item.lore.mechanism_usage));
+  console.log('PASS mainline editor: cancel, filtered draft, preview, create, full revision, duplicate, stale draft and reload');
 }
 
 async function checkVocabulary(page, click, wait, shot, base, post) {
@@ -452,13 +729,8 @@ async function checkVocabulary(page, click, wait, shot, base, post) {
   console.log('PASS vocabulary: fixed groups, single additions, validation, cancel, 409, refresh/reconfirm, per-group cap and reload');
 }
 
-async function checkChatSettings(page, click, wait, shot, base, post) {
+async function checkChatSettings(page, click, wait, shot, base, post, get) {
   const ready = () => wait('#announcementFields:enabled');
-  const get = async path => {
-    const response = await page.request.get(`${base}/api/${path}`, {maxRedirects:0});
-    assert.equal(response.status(), 200);
-    return response.json();
-  };
   const live = async () => (await get('chat/messages?limit=1')).announcement;
   const fields = { title:'#announcementTitle', version:'#announcementVersion', content:'#announcementContent' };
   const fill = async values => {
