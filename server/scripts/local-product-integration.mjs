@@ -30,9 +30,10 @@ const editor = runInNewContext(`
 const archive = '/api/archive';
 const market = '/api/worldbook/workshop';
 const catalog = '/api/default-items';
-const display = { summary: '记录声音', author_note: '留给旅人', cover: '回音石.png' };
-const info = { item_name: '回音石', category: '道具', item_type: '特殊道具', unit: '枚', effect: '录音\n回放',
-  world: '浮岛', tags: '魔法，记忆', point_price: '7', redeem_price: '2', ...display };
+const display = { summary: '{{user}} 的回忆录音', author_note: '留给旅人', cover: '回音石.png' };
+const info = { item_name: '回音石', category: '道具', item_type: '特殊道具', unit: '枚', form: '由 {{user}} 亲手刻制',
+  origin: '{{char}} 在浮岛赠予 {{user}}', effect: '{{user}} 轻敲后开始录音\n回放时显示 {{char}} 的名字',
+  world: '{{user}} 的浮岛', tags: '魔法，记忆', point_price: '7', redeem_price: '2', ...display };
 
 function checkBook(pack, expected) {
   const entry = editor.networkBookEntry(pack);
@@ -40,15 +41,17 @@ function checkBook(pack, expected) {
   assert.deepEqual(structuredClone(decoded.lore), expected);
   assert.deepEqual(structuredClone(decoded.display), display);
   assert.deepEqual(structuredClone(entry.strategy.keys), [pack.item.item_name, ...expected.keywords]);
+  assert.match(entry.content, /{{user}}/);
+  assert.match(entry.content, /{{char}}/);
   return entry;
 }
 
 test('local editor → draft → private/catalog → workshop → original license → restored book', async t => {
   const { api, alice, admin, bob } = await startLocalApi(t);
-  const expected = { keywords: ['回音', '山谷'], mechanism_usage: '握住\n' + '𠀋'.repeat(1847),
+  const expected = { keywords: ['回音', '山谷'], mechanism_usage: '握住 {{user}}\n' + '𠀋'.repeat(1838),
     scenarios: '晨\n' + '雾'.repeat(798), safety_override: '夜\n' + '静'.repeat(798), ai_directive: '轻\n' + '声'.repeat(998) };
   const draft = editor.createStudioDraft();
-  Object.assign(draft.values, info, expected, { keywords: '回音石，回音，山谷，回音' });
+  Object.assign(draft.values, info, expected, { mechanism_usage: '握住 {{user}}\n' + '𠀋'.repeat(1838), keywords: '回音石，回音，山谷，回音' });
   const { id } = draft;
   const data = { section: 'lore', values: draft.values };
   await api(archive, alice, { kind: 'draft', id, expectedRevision: 0, data });

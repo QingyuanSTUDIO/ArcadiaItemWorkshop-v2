@@ -14,7 +14,9 @@ const draftLimits = Object.freeze({
   keywords: 1200, ...LORE_LIMITS,
   instruction: 600,
 });
-const unsafeDraftText = /[\u0000-\u0008\u000b\u000c\u000e-\u001f<>]|\{\{|\}\}/u;
+const unsafeDraftText = /[\u0000-\u0008\u000b\u000c\u000e-\u001f<>]/u;
+const draftMacroDelimiters = /\{\{|\}\}/u;
+const draftMacroBodyFields = new Set(['world', 'unit', 'form', 'wear_state', 'durability', 'item_attr', 'effect', 'origin', 'price']);
 
 function check(condition, message) {
   if (!condition) throw new ValidationError(message);
@@ -29,11 +31,11 @@ function exactKeys(value, allowed, field) {
   check(!unknown.length, `${field} 包含未知字段：${unknown.join('、')}`);
 }
 
-function boundedText(value, field, limit, { empty = true, safe = false } = {}) {
+function boundedText(value, field, limit, { empty = true, safe = false, allowMacros = false } = {}) {
   check(typeof value === 'string', `${field} 必须是字符串`);
   check(empty || value.trim().length > 0, `${field} 不能为空`);
   check([...value].length <= limit, `${field} 不能超过 ${limit} 个字符`);
-  if (safe) check(!unsafeDraftText.test(value), `${field} 包含不允许的文本`);
+  if (safe) check(!unsafeDraftText.test(value) && (allowMacros || !draftMacroDelimiters.test(value)), `${field} 包含不允许的文本`);
   return value;
 }
 
@@ -54,10 +56,10 @@ function validateDraft(data) {
     const field = `draft.values.${key}`;
     const lore = Object.hasOwn(LORE_LIMITS, key);
     if (lore || Object.hasOwn(DISPLAY_LIMITS, key)) {
-      validateText(value, field, draftLimits[key], lore);
+      validateText(value, field, draftLimits[key], lore, true);
     } else {
       // Keep the original editor input rules, including uncompiled keyword lists.
-      boundedText(value, field, draftLimits[key], { safe: true });
+      boundedText(value, field, draftLimits[key], { safe: true, allowMacros: draftMacroBodyFields.has(key) });
     }
     values[key] = value;
   }

@@ -85,7 +85,7 @@ async function check() {
         const layout = await page.evaluate(() => ({
           width:document.documentElement.scrollWidth,
           icons:[...document.querySelectorAll('svg.ico')].filter(el=>el.getClientRects().length>0).some(el=>el.getBBox().width>0),
-          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.17'),
+          version:[...document.querySelectorAll('.version')].some(el=>el.offsetWidth && el.textContent==='v2.18'),
           fits:[...document.querySelectorAll(`.brand, #nav, #nav a, dialog[open], .words, #modules, #modules button,
             #defaultDetail, .defaults #entryForm, .defaults footer, .resident-form footer, #workshopDetail, #workshopRaw,
             #workshopMeta, #workshopDetail :is(.product-facts,.product-copy,.workshop-stats,ul,pre), .workshop-actions,
@@ -147,7 +147,7 @@ async function check() {
     await checkChatSettings(page, click, wait, shot, base, asAdmin, get);
     await click('#logout'); await click('#yes'); await wait('#loginBtn');
     assert.deepEqual(errors,[]);
-    console.log('PASS admin v2.17 login, users, actions, overview, editor, residents, defaults, workshop, review, delisted, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
+    console.log('PASS admin v2.18 login, users, actions, overview, editor, residents, defaults, workshop, review, delisted, vocabulary, chat, announcement, cleanup, logout, responsive layouts:',output);
   } catch(e) {
     console.error(errors,await page?.locator('[role=alert]').allTextContents());
     await page?.screenshot({path:join(output,'failure.png')}).catch(()=>{}); throw e;
@@ -518,7 +518,7 @@ async function checkResidents(page, click, wait, shot, base, post) {
   assert.equal(await page.inputValue('#content'),slots.content);
   await pick(intro);
   assert.equal(await page.inputValue('#order'),String(intro.order));
-  const draft = '使用终端查阅委托，完成后可领取狄隆。\n实际持有的物品以本地记录为准。';
+  const draft = '使用终端查阅委托，完成后可领取狄隆。\n{{user}} 的物品以本地记录为准。';
   await page.fill('#content',draft);
   for (const el of ['#reload','#add','[data-section="defaults"]','#entries button[aria-pressed="false"]']) {
     await click(el); await click('#confirmDialog [value="cancel"]');
@@ -542,7 +542,7 @@ async function checkResidents(page, click, wait, shot, base, post) {
   for (const [key,values,valid] of [
     ['#order',['','-1','0.5','10000'],'9999'],
     ['#name',['   ','甲\u2028乙','{{宏','图'.repeat(81)],'𠀋'.repeat(80)],
-    ['#content',['   ','{{abc','abc}}','\t分隔','字'.repeat(6001)],'𠀋'.repeat(6000)],
+    ['#content',['   ','\t分隔','{{macro}}<b>','字'.repeat(6001)],'𠀋'.repeat(6000)],
   ]) {
     for (const v of values) {
       await page.fill(key,v);
@@ -844,9 +844,9 @@ async function checkDefaultEditor(page, click, wait, shot, endpoint, post, get, 
   const brooch = {
     meta:{category:'饰品',world:'云港',tags:['饰品','魔法'],redeem_price:37},
     item:{item_name:'星辉胸针',item_type:'胸针',quality:'史诗',slot:'无具体部位',quantity:1,unit:'枚',
-      form:'银色星芒',wear_state:'别在衣襟',durability:'98',item_attr:'微光',origin:'云港灯塔',price:'十枚银币',
-      effect:['夜间发出柔光。','靠近港口时闪烁。']},
-    lore:{keywords:['星辉','领针'],mechanism_usage:'轻触星芒。\n再次触碰即可熄灭。',scenarios:'夜间进港。',
+      form:'由 {{user}} 的愿望凝成',wear_state:'别在衣襟',durability:'98',item_attr:'微光',origin:'云港灯塔',price:'十枚银币',
+      effect:['{{user}} 触碰时发出柔光。','靠近港口时闪烁。']},
+    lore:{keywords:['星辉','领针'],mechanism_usage:'轻触 {{user}} 的星芒。\n再次触碰即可熄灭。',scenarios:'夜间进港。',
       safety_override:'白昼不发光。',ai_directive:'仅在佩戴时描述光芒。'},
     display:{summary:'指引归途的胸针。',author_note:'献给每一位旅人。',cover:'star.png'},
   };
@@ -865,7 +865,7 @@ async function checkDefaultEditor(page, click, wait, shot, endpoint, post, get, 
   await click('#editDefault'); await form(brooch);
 
   // Advance the same ID via a second authenticated HTTP client while preview is open.
-  const local = {...brooch,lore:{...brooch.lore,mechanism_usage:'草稿中保留的用法。\n不覆盖新版。'}};
+  const local = {...brooch,lore:{...brooch.lore,mechanism_usage:'草稿中保留的用法，适用于 {{user}}。\n不覆盖新版。'}};
   await tab('lore'); await field('mechanism_usage').fill(local.lore.mechanism_usage);
   await preview(local);
   const other = await post('default-items',{expectedRevision:2,item:{...edited,meta:{...edited.meta,revision:3},
@@ -929,7 +929,7 @@ async function checkVocabulary(page, click, wait, shot, base, post) {
   let current = await initial.json();
   assert.ok(Number.isSafeInteger(current.revision));
   assert.deepEqual(current, {revision:current.revision,...builtin,itemTypeFilter:true});
-  assert.match(await page.title(), /分类词库.*v2\.17/);
+  assert.match(await page.title(), /分类词库.*v2\.18/);
   assert.equal(await page.locator('#nav [aria-current] small').textContent(), '词库');
   assert.equal(await page.locator('#add, #entryForm, #modules').count(), 0);
   await checkGroups('types', current);

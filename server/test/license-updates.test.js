@@ -275,7 +275,7 @@ test('invalid products, foreign meta IDs, rollbacks and damaged snapshots fail c
     meta: { tags: [], point_price: 1, redeem_price: 3 }, item: { quality: '普通' } }),
     pack({ id: 'other', revision: 8 }), pack({ revision: 1 }), pack({ revision: 2.5 }), pack({ redeem_price: -1 }),
     pack({ redeem_price: undefined }), pack({ point_price: '0' }), pack({ tags: ['旧标签'] }),
-    pack({}, { lore: { keywords: [], background: '{{unsafe}}' } }), pack() + ' '.repeat(20000)]) {
+    pack({}, { lore: { keywords: [], background: '<unsafe>' } }), pack() + ' '.repeat(20000)]) {
     edit(text);
     const before = writes();
     const { items } = check('alice', { ids: [id, 'unknown'] });

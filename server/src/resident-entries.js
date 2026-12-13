@@ -47,7 +47,7 @@ function validateRequest(body) {
   if (typeof name !== 'string' || /[\p{Cc}\u2028\u2029]/u.test(name) || !name.trim() || !plain(name.trim(), 80)) {
     throw new ValidationError('name 必须是 1 至 80 个字符的单行纯文本');
   }
-  if (!plain(content, 6000, true) || !content.trim() || content.includes('\t')) {
+  if (!plain(content, 6000, true, true) || !content.trim() || content.includes('\t')) {
     throw new ValidationError('content 必须是 1 至 6000 个字符的非空纯文本');
   }
   if (typeof enabled !== 'boolean') throw new ValidationError('enabled 必须为布尔值');

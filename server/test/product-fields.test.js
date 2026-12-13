@@ -36,7 +36,7 @@ test('new and legacy lore limits count code points and only allow safe multiline
   for (const [key, limit] of Object.entries(limits)) {
     assert.equal([...lore[key]].length, limit);
     for (const value of [lore[key] + '字', null, [], 0, 'a\u0000b', 'a\u000bb', 'a\u0085b', '\ud800',
-      'a\u2028b', 'a\u2029b', 'a\n<b>', 'a\n{{macro}}', 'javascript:run()', 'onload=run()']) {
+      'a\u2028b', 'a\u2029b', 'a\n<b>', 'javascript:run()', 'onload=run()']) {
       rejectProduct({ ...product, lore: { ...lore, [key]: value } });
       assert.throws(() => validateArchiveRequest(draft({ [key]: value }), 'alice'), ValidationError);
     }
@@ -54,6 +54,28 @@ test('new and legacy lore limits count code points and only allow safe multiline
   rejectProduct({ ...product, display: { ...display, ai_directive: '指令' } });
   rejectProduct({ ...product, lore: undefined, display: undefined });
   assert.throws(() => validateArchiveRequest(draft({ keywords }), 'alice'), ValidationError);
+});
+
+test('SillyTavern macros are preserved in worldbook body fields but blocked in names and triggers', () => {
+  const macroProduct = {
+    ...product,
+    meta: { ...product.meta, world: '{{user}} 的世界' },
+    item: { ...product.item, unit: '{{user}}', form: '刻有 {{user}} 名字的石片',
+      effect: ['{{user}} 轻敲后开始录音'] },
+    lore: { ...product.lore, keywords: [], mechanism_usage: '赠予 {{user}} 后生效。' },
+    display: { summary: '为 {{user}} 留下的回忆', author_note: '{{char}} 的赠言' },
+  };
+  assert.doesNotThrow(() => validateDefaultItemRequest({ item: macroProduct, expectedRevision: 0 }, 'admin'));
+  assert.doesNotThrow(() => validateArchiveRequest(command('private', macroProduct), 'alice'));
+  assert.doesNotThrow(() => validateWorkshopContent(JSON.stringify(macroProduct)));
+  assert.doesNotThrow(() => validateArchiveRequest(draft({ world: '{{user}} 的世界', unit: '{{user}}',
+    form: '刻有 {{user}} 名字的石片', effect: '{{user}} 轻敲后开始录音',
+    mechanism_usage: '赠予 {{user}} 后生效。', summary: '为 {{user}} 留下的回忆', author_note: '{{char}} 的赠言' }), 'alice'));
+
+  rejectProduct({ ...macroProduct, meta: { ...macroProduct.meta, author: '{{user}}' } });
+  rejectProduct({ ...macroProduct, item: { ...macroProduct.item, item_name: '{{user}}' } });
+  rejectProduct({ ...macroProduct, item: { ...macroProduct.item, slot: '{{user}}' } });
+  rejectProduct({ ...macroProduct, lore: { ...macroProduct.lore, keywords: ['{{user}}'] } });
 });
 
 test('catalog, draft and private restore preserve maximum-length mixed lore and independent revisions', async t => {

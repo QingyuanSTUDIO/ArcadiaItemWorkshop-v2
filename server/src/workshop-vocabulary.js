@@ -43,7 +43,7 @@ function validatePackage(pack, vocabulary, stored) {
   record(pack, '商品包', ['format', 'version', 'meta', 'item', 'lore', 'display']);
   check(pack.format === 'arcadia-item' && pack.version === 2, '仅接受 arcadia-item v2 商品包');
   const { meta, item, lore, display } = pack;
-  record(meta, 'meta', ['id', 'revision', 'category', 'tags', 'point_price', 'redeem_price'], { author: 80, world: 80 });
+  record(meta, 'meta', ['id', 'revision', 'category', 'tags', 'point_price', 'redeem_price'], { author: 80, world: 80 }, false, ['world']);
   check(typeof meta.id === 'string' && /^[\w.-]{1,96}$/.test(meta.id), 'meta.id 不合法');
   check(Number.isSafeInteger(meta.revision) && meta.revision > 0, 'meta.revision 必须是正整数');
   check(typeof meta.category === 'string' && (Object.hasOwn(types, meta.category) || (stored && CATEGORIES.includes(meta.category))),
@@ -54,7 +54,7 @@ function validatePackage(pack, vocabulary, stored) {
   check(Number.isSafeInteger(meta.redeem_price) && meta.redeem_price >= 0 && meta.redeem_price <= MAX_POINTS,
     `meta.redeem_price 必须是 0 至 ${MAX_POINTS} 的整数`);
 
-  record(item, 'item', ['quantity', 'quality', 'effect'], itemLimits);
+  record(item, 'item', ['quantity', 'quality', 'effect'], itemLimits, false, ['unit', 'form', 'wear_state', 'durability', 'item_attr', 'origin', 'price']);
   const name = item.item_name?.trim();
   const type = item.item_type?.trim();
   check(name && name !== '金钱' && type && type !== '货币' && item.unit?.trim(), '请填写名称、类型和单位，不能发布货币');
@@ -64,7 +64,7 @@ function validatePackage(pack, vocabulary, stored) {
   if (['装备', '饰品'].includes(meta.category) || item.slot) {
     check(item.slot?.trim() && item.quantity === 1, '装备、饰品及指定部位的道具必须填写部位且数量为 1');
   }
-  textList(item.effect, 'item.effect', 220);
+  textList(item.effect, 'item.effect', 220, true);
   check(item.effect.every(s => !/[;；]/.test(s)), '单项效果不能包含分号');
   check(!name.startsWith('/'), '名称不能以 / 开头');
   validateProductText({ lore, display });

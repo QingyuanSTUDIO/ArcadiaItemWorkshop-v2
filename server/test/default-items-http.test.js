@@ -168,11 +168,11 @@ test('default publication accepts only bounded v2 data, fixed vocabulary and pla
     item: [{ item_name: ' 金钱 ' }, { item_name: ' /模式/' }, { item_name: '𠀋'.repeat(21) }, { item_type: '货币' },
       { item_type: 1 }, { unit: ' ' }, { quality: '自定义' }, { slot: '手腕' }, { quantity: 0 }, { quantity: 10_000 },
       { quantity: '1' }, { quantity: 1.5 }, { effect: '描述' }, { effect: ['甲；乙'] }, { effect: ['甲;乙'] },
-      { effect: [''] }, { effect: Array(13).fill('效果') }, { effect: ['a'.repeat(221)] }, { form: '{{macro}}' },
+      { effect: [''] }, { effect: Array(13).fill('效果') }, { effect: ['a'.repeat(221)] }, { item_name: '{{user}}' },
       { wear_state: '两\n行' }, { custom: '扩展' }],
     lore: [{ keywords: [' /正则/'] }, { keywords: ['a'.repeat(41)] }, { keywords: [42] }, { keywords: undefined },
       { background: 'a'.repeat(801) }, { mechanism: '<指令>' }, { usage: '\u0000' }, { strategy: { type: 'constant' } }],
-    display: [{ summary: 'a'.repeat(201) }, { cover: 'javascript:alert(1)' }, { author_note: '}}' }, { position: {} }],
+    display: [{ summary: 'a'.repeat(201) }, { cover: 'javascript:alert(1)' }, { author_note: '<b>' }, { position: {} }],
   };
   for (const [section, cases] of Object.entries(badFields)) {
     for (const changes of cases) await invalid(publish({ ...pack, [section]: { ...pack[section], ...changes } }));

@@ -69,7 +69,7 @@ test('resident UUIDs, trimmed unique names and per-entry revisions survive compe
   assert.deepEqual(await api(route, alice), { version: 4, items: [winner.item, changed.item, slots] });
 });
 
-test('resident writes require exact fields, bounded Unicode text and no controls, markup or macro delimiters', async t => {
+test('resident writes require exact fields, preserve body macros, and reject controls and markup', async t => {
   const { api, admin } = await startLocalApi(t);
   const invalid = body => api(route, admin, body, 400);
   for (const bad of [null, [], '条目', {}, { ...create, strategy: {} }, { ...create, position: {} },
@@ -82,12 +82,12 @@ test('resident writes require exact fields, bounded Unicode text and no controls
   for (const value of [undefined, null, [], 12, '', ' 　', '甲\t乙', '甲\0乙', '甲\u000b', '\x7f', '\x9f', '\ud800',
     '\u2028甲', '甲\u2029', '{{user}}', '{{', '末尾}}', '前{{后', '前}}后', '<script>文本</script>', '<b>', 'JavaScript :x', 'onerror=x']) {
     await invalid({ ...create, name: value });
-    await invalid({ ...create, content: value });
+    if (!value?.includes?.('{{') && !value?.includes?.('}}')) await invalid({ ...create, content: value });
   }
   for (const name of ['甲\n乙', '\r甲', '甲\n', '𠀋'.repeat(81)]) await invalid({ ...create, name });
   for (const content of [' \n\r\n', '字'.repeat(6001)]) await invalid({ ...create, content });
   assert.deepEqual(await api(route, admin), initial);
-  const name = '𠀋'.repeat(80), content = '𠀋'.repeat(6000);
+  const name = '𠀋'.repeat(80), content = '{{user}} · 𠀋'.repeat(500);
   const saved = await api(route, admin, { ...create, name: ` ${name} `, content });
   assert.equal(saved.item.name, name);
   assert.equal(saved.item.content, content);

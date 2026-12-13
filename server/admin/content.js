@@ -258,7 +258,7 @@ export function mount(me, page) {
       <div class="fields"><label>条目名称<input id="name" required autocomplete="off" placeholder="单行，最多 80 个字符" value="${esc(values.name)}"></label>
         <label>顺序<input id="order" type="number" inputmode="numeric" min="0" max="9999" step="1" required value="${esc(values.order)}"></label></div>
       <div class="row resident-label"><label for="content">条目内容</label>${badge('蓝灯','blue')}<small>固定在角色定义后</small><small id="contentLength"></small></div>
-      <textarea id="content" rows="10" aria-describedby="contentLength entryError" required placeholder="输入纯文本，不支持宏"></textarea>
+      <textarea id="content" rows="10" aria-describedby="contentLength entryError" required placeholder="支持酒馆宏，例如 {{user}}；不支持标签或脚本"></textarea>
       <footer><div id="entryError" role="alert"></div>
         ${saved ? '' : '<button type="button" id="cancel">取消</button>'}<small id="changed" role="status"></small><div class="spacer"></div>
         <button type="button" id="reviewResident" hidden>${icon('RefreshCw')}核对新版</button>
@@ -431,7 +431,7 @@ function residentError({name, content, order}, size) {
   if (!name || [...name].length > 80 || /[\p{Cc}\u2028\u2029]/u.test(name)) return '名称须为 1 至 80 个字符的单行文本。';
   if (!Number.isInteger(order) || order < 0 || order > 9999) return '顺序须为 0 至 9999 的整数。';
   if (!content.trim() || size > 6000) return '内容不能为空，最多 6000 个字符。';
-  if ([name,content].some(text => /\{\{|\}\}/.test(text))) return '名称和内容不支持宏，请移除 {{ 或 }}。';
+  if (/\{\{|\}\}/.test(name)) return '条目名称不支持宏；请将宏写在条目正文中。';
   if ([name,content].some(text => /[\p{Cs}\u2028\u2029<>]|javascript\s*:|\bon(?:error|load|click|mouseover)\s*=/iu.test(text)) ||
       /\p{Cc}/u.test(content.replace(/\n/g,''))) return '请使用纯文本，不含标签、脚本或控制字符。';
   return '';

@@ -17,6 +17,7 @@ const label = {
 const itemLimits = {item_name:20,unit:8,form:320,wear_state:120,durability:20,item_attr:180,origin:320,price:60};
 const loreLimits = {mechanism_usage:1850,scenarios:800,safety_override:800,ai_directive:1000,background:800,usage:500,mechanism:500,limitations:500};
 const displayLimits = {summary:200,cover:400,author_note:320};
+const macroBodyFields = new Set(['unit','form','wear_state','durability','item_attr','effect','origin','price','world',...Object.keys(loreLimits),...Object.keys(displayLimits)]);
 const tabs = {item:'物品资料',lore:'AI 须知',display:'发布信息'};
 const option = (value, text = value) => `<option value="${esc(value)}">${esc(text)}</option>`;
 const options = values => values.map(v => option(v)).join('');
@@ -68,10 +69,11 @@ function fields({types, tagGroups}, pack, workshop) {
 function invalid(key, message) {
   throw Object.assign(Error(label[key] + message), {field:key});
 }
-function plain(key, value, limit, multiline = false) {
+function plain(key, value, limit, multiline = false, allowMacros = false) {
   if ([...value].length > limit) invalid(key, `最多 ${limit} 个字符。`);
-  if (/[\p{Cs}\u2028\u2029<>]|\{\{|\}\}|javascript\s*:|\bon(?:error|load|click|mouseover)\s*=/iu.test(value) ||
-      /\p{Cc}/u.test(multiline ? value.replace(/[\n\r\t]/g,'') : value)) invalid(key, '请使用纯文本，移除宏、标签或控制字符。');
+  const unsafe = /[\p{Cs}\u2028\u2029<>]|javascript\s*:|\bon(?:error|load|click|mouseover)\s*=/iu.test(value) ||
+    /\p{Cc}/u.test(multiline ? value.replace(/[\n\r\t]/g,'') : value);
+  if (unsafe || (!allowMacros && /\{\{|\}\}/.test(value))) invalid(key, allowMacros ? '请使用纯文本，不含标签或控制字符。' : '请移除宏、标签或控制字符。');
   return value;
 }
 
@@ -84,7 +86,7 @@ function compile(form, original, id, username, vocabulary, workshop) {
       if (!data.has(key)) continue;
       // Form controls normalize CRLF to LF. Keep untouched text exactly as stored.
       if (typeof source?.[key] === 'string' && source[key].replace(/\r\n?/g,'\n') === data.get(key)) continue;
-      const value = plain(key, read(key), limit, multiline);
+      const value = plain(key, read(key), limit, multiline, macroBodyFields.has(key));
       if (value || Object.hasOwn(result,key)) result[key] = value;
     }
     return result;
@@ -94,10 +96,10 @@ function compile(form, original, id, username, vocabulary, workshop) {
     if (!/^\d+$/.test(s) || +s < min || +s > max) invalid(key, `须为 ${min} 至 ${max} 的整数。`);
     return Number(s);
   };
-  const list = (key, limit) => {
+  const list = (key, limit, allowMacros = false) => {
     const values = lines(read(key).split('\n'));
     if (values.length > 12) invalid(key,'最多 12 条，每行一条。');
-    return values.map(s => plain(key,s,limit));
+    return values.map(s => plain(key,s,limit,false,allowMacros));
   };
   const category = read('category');
   const item = texts(original?.item,itemLimits);
@@ -111,7 +113,7 @@ function compile(form, original, id, username, vocabulary, workshop) {
   item.quantity = amount('quantity',1,9999);
   if (slot && item.quantity !== 1) invalid('quantity','须为 1，适用于装备、饰品及指定部位的道具。');
   if (!item.unit) invalid('unit','不能为空。');
-  item.effect = list('effect',220);
+  item.effect = list('effect',220,true);
   if (item.effect.some(s => /[;；]/.test(s))) invalid('effect','请用换行分隔，单条内不能有分号。');
   const lore = texts(original?.lore,loreLimits,true);
   const originalKeys = original?.lore.keywords.filter(s => s !== original.item.item_name);
@@ -122,7 +124,7 @@ function compile(form, original, id, username, vocabulary, workshop) {
   const meta = {...original?.meta, id, revision:(original?.meta.revision ?? 0) + 1,
     category, point_price:workshop ? amount('point_price',0,999999999) : 0, redeem_price:amount('redeem_price',0,999999999)};
   if (!workshop || !original) meta.author = username;
-  if (read('world') || Object.hasOwn(meta,'world')) meta.world = plain('world', read('world'), 80);
+  if (read('world') || Object.hasOwn(meta,'world')) meta.world = plain('world', read('world'), 80, false, true);
   const checked = new Set(data.getAll('tags'));
   if (checked.size > 20) invalid('tags','最多选择 20 个。');
   // Retain the original order instead of silently re-sorting existing tags by group.
