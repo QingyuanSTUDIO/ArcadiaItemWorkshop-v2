@@ -20,12 +20,19 @@ export function bannableIp(value) {
   return isLoopback(ip) ? '' : ip;
 }
 
+function forwardedAddress(raw) {
+  if (typeof raw !== 'string') return '';
+  const value = raw.trim();
+  const port = value.match(/^(?:\[([0-9a-f:.]+)\]|(\d+(?:\.\d+){3})):(\d{1,5})$/i);
+  return bannableIp(port && Number(port[3]) <= 65535 ? port[1] || port[2] : value);
+}
+
 function forwardedIp(headers) {
   // Nginx must overwrite X-Real-IP. Never walk past its own rightmost XFF hop.
-  const real = normalizeIp(headers['x-real-ip']);
+  const real = forwardedAddress(headers['x-real-ip']);
   if (real) return real;
   const chain = headers['x-forwarded-for'];
-  return typeof chain === 'string' ? normalizeIp(chain.slice(chain.lastIndexOf(',') + 1)) : '';
+  return typeof chain === 'string' ? forwardedAddress(chain.slice(chain.lastIndexOf(',') + 1)) : '';
 }
 
 function urlOrigin(value) {
@@ -53,5 +60,7 @@ export function requestNetwork(req, { allowedOrigins, trustProxy }) {
     secure: Boolean(secure),
     address: address || 'unknown',
     clientIp: isLoopback(address) ? '' : address,
+    ipStatus: !peer ? 'unknown' : !isLoopback(peer) ? 'direct' : !proxy ? 'proxy-off'
+      : isLoopback(address) ? 'missing-header' : 'forwarded',
   };
 }

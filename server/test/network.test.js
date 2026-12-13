@@ -36,6 +36,18 @@ test('only a loopback peer with proxy trust may supply a single client IP', () =
   assert.equal(bannableIp('2001:DB8:0:0::F'), '2001:db8::f');
 });
 
+test('admin IP diagnostics distinguish disabled proxy and missing forwarding', () => {
+  const headers = { 'x-real-ip': '::1', 'x-forwarded-for': `${otherIp}, ${userIp}:4321` };
+  assert.equal(network('127.0.0.1',headers,false).ipStatus,'proxy-off');
+  assert.equal(network('127.0.0.1',{}).ipStatus,'missing-header');
+  assert.equal(network('127.0.0.1',headers).ipStatus,'forwarded');
+  assert.equal(network('127.0.0.1',headers).clientIp,userIp);
+  assert.equal(network('::1',{'x-real-ip':'[2001:db8::1]:443'}).clientIp,'2001:db8::1');
+  assert.equal(network('::1',{'x-forwarded-for':`${userIp}, ::1`}).clientIp,'');
+  assert.equal(network(adminIp,headers).ipStatus,'direct');
+  assert.equal(network(adminIp,headers).clientIp,adminIp);
+});
+
 test('same-origin matching uses Host, port and trusted scheme, not forwarded host', () => {
   const host = 'admin.example:8443';
   const origin = `https://${host}`;
@@ -175,6 +187,7 @@ test('registration, login, me, authorization and report deduplication use the sa
   const login = await api('/api/admin/login', { body: admin, ip: adminIp });
   assert.equal(login.user.last_ip, adminIp);
   const list = await api('/api/admin/users', { token: login.token, ip: userIp });
+  assert.equal(list.ipStatus, 'forwarded');
   assert.equal(list.users.find(row => row.id === login.user.id).last_ip, userIp);
   assert.equal(list.users.find(row => row.id === user.user.id).ip_bannable, true);
   const body = JSON.parse(await readFile(new URL('./example-item.json', import.meta.url), 'utf8'));
@@ -185,6 +198,30 @@ test('registration, login, me, authorization and report deduplication use the sa
   assert.equal((await report({ 'x-forwarded-for': `${otherIp}, ${userIp}` })).status, 409);
   assert.equal((await report({ 'x-real-ip': `::ffff:${userIp}` })).status, 409);
   assert.equal((await report({ 'x-real-ip': otherIp })).status, 200);
+});
+
+test('an authenticated archive read updates a pending IP only when the local proxy supplies a usable address', async t => {
+  const { api, admin, visitor } = await start(t);
+  const { token } = await api('/api/admin/login', { body: admin });
+  const { user } = await api('/api/auth/register', { body: visitor });
+  const player = await api('/api/auth/login', { body: visitor });
+  async function userRow() {
+    const page = await api('/api/admin/users', { token });
+    assert.equal(page.ipStatus, 'missing-header');
+    return page.users.find(row => row.id === user.id);
+  }
+  const visit = async headers => {
+    const page = await api('/api/archive?kind=private', { token: player.token, headers });
+    assert.equal(page.status, 200);
+    assert.equal(Object.hasOwn(page, 'ipStatus'), false);
+  };
+  assert.equal((await userRow()).last_ip, '');
+  await visit({ 'x-real-ip': '::1', 'x-forwarded-for': `${otherIp}, ${userIp}:4321` });
+  assert.equal((await userRow()).last_ip, userIp);
+  await visit({ 'x-real-ip': '[2001:DB8::F]:443' });
+  await visit({ 'x-real-ip': `${otherIp}:65536`, 'x-forwarded-for': `${otherIp}, 127.0.0.1` });
+  await visit({});
+  assert.equal((await userRow()).last_ip, '2001:db8::f');
 });
 
 test('loopback cannot replace a real IP or enforce legacy IP bans with proxy trust off', async t => {
@@ -201,9 +238,13 @@ test('loopback cannot replace a real IP or enforce legacy IP bans with proxy tru
   const user = await api('/api/auth/login', { body: visitor, ip: otherIp });
   assert.equal(user.user.last_ip, userIp);
   assert.equal((await api('/api/auth/me', { token: user.token, ip: otherIp })).user.last_ip, userIp);
-  for (const ip of ['127.0.0.1', 'unknown', '::ffff:127.0.0.1']) {
+  for (const ip of ['127.0.0.1', 'unknown', '::ffff:127.0.0.1', '::FFFF:7F00:1', '0:0:0:0:0:0:0:1']) {
     update.run(ip, id);
-    const row = (await api('/api/admin/users', { token: login.token })).users.find(row => row.id === id);
+    const list = await api('/api/admin/users', { token: login.token });
+    assert.equal(list.ipStatus, 'proxy-off');
+    const row = list.users.find(row => row.id === id);
+    assert.equal(row.last_ip, '');
+    assert.equal(db.prepare('SELECT last_ip FROM users WHERE id = ?').pluck().get(id), ip);
     assert.equal(row.ip_bannable, false);
     assert.equal(row.ip_banned, false);
     const ban = { action: 'ban', method: 'ip', duration: '1d' };

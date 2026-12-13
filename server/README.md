@@ -6,11 +6,28 @@
 
 - 旧版 `/api/items`：校验 `arcadia-item` v1 的八个分类和十个内容标签，支持上传、查询、分页与按来源去重举报，5 次有效举报后隐藏；
 - 普通工坊：v2 商品标签和品质筛选、作者编辑、赞踩举报、收录快照、积分及创作者称号；
+- 终端 2.13 支持私人道具归档、兑换权找回、狄隆流水和任务奖励去重。世界书正文与关键词由终端生成。
 - 基础道具：管理员发布独立的 v2 商品目录，登录玩家可分批拉取，用于更新酒馆本地的系统默认世界书；
 - `/admin` v2 管理网站，支持桌面侧栏与手机底部导航，所有静态资源均由本服务提供；
 - 用户注册和登录；管理员可通过接口管理用户角色；
 - 世界书本体与普通工坊保留原条目同步接口，基础道具接口不接收世界书策略和原始内容；
 - SQLite WAL 模式，适合单机轻量服务。
+
+## 本机隔离测试（Node.js 22）
+
+在仓库根目录用 PowerShell 执行以下命令。先准备好 Node.js 22 及与它匹配的 `better-sqlite3`。如已在 `server` 目录下安装独立的 Node 22，可将 `$node22` 替换为其可执行文件路径。测试无需常驻服务或 `.env`。
+
+```powershell
+Set-Location -LiteralPath '.\server'
+$node22 = (Get-Command node -CommandType Application).Source
+& $node22 --version
+& $node22 --test
+& $node22 --test .\scripts\local-product-integration.mjs
+```
+
+`--test` 运行全套后端测试，使用回环监听、内存库和独立临时目录。只跑商品字段回归可用 `& $node22 --test .\test\product-fields.test.js`。不要用 `npm start` 代替测试命令，它会使用服务配置中的数据库。
+
+最后一条命令单独运行前后端联测。脚本默认从同级仓库 `XPL_Statusbar/src/network` 只读加载 `entries.mjs` 和 `drafts.js`。目录不同时，可先设置 `$env:XPL_NETWORK_DIR` 指向这两个文件所在目录。脚本在内存中提供编辑器上下文，调用实际的草稿编译、商品校验和世界书编解码函数。后端子进程仅监听 `127.0.0.1` 的临时端口，使用 `:memory:` 和临时账号，结束后关闭。测试覆盖草稿恢复、基础和私人道具、交易所收录、删除原作后恢复授权、没有 `extra` 的世界书回读及旧字段合并。无需浏览器、酒馆实例或远程服务。
 
 ## 本地启动
 
@@ -73,7 +90,18 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 确认 Nginx 直接接收客户端请求，保留外部 Host（含非默认端口）并覆写上述头后，才将 `TRUST_PROXY=true` 并重启 v2 进程；无反代时保持 `false`。服务只信任回环连接，优先取单个有效的 `X-Real-IP`，否则只取 `X-Forwarded-For` 最右端。若只用后者，必须用 `proxy_set_header X-Real-IP "";` 清除来访者传入的同名头。前置 CDN 或多级代理需先在 Nginx 按可信上游还原真实地址，否则会把上游地址当成用户 IP。回环地址不参与 IP 封禁，也不覆盖已有真实 IP。
 
-进程环境变量优先于 `.env`。PM2 已保留旧来源配置时，仅修改文件不足以更新进程。确认代理按上面配置后，可用 `HOST=127.0.0.1 ALLOWED_ORIGINS= TRUST_PROXY=true pm2 restart <v2进程名> --update-env` 更新已有进程，进程名以 `pm2 status` 为准。同步更新宝塔的启动配置，避免下次启动恢复旧值。历史回环记录显示「待更新」，真实地址在玩家下次登录或访问接口时记录。
+进程环境变量优先于 `.env`。PM2 已保留旧来源配置时，仅修改文件不足以更新进程。确认代理按上面配置后，可用 `HOST=127.0.0.1 ALLOWED_ORIGINS= TRUST_PROXY=true pm2 restart <v2进程名> --update-env` 更新已有进程，进程名以 `pm2 status` 为准。同步更新宝塔的启动配置，避免下次启动恢复旧值。
+
+**排查「IP 待更新」** 时查看 `GET /api/admin/users` 的 `ipStatus`。它描述本次管理员请求的来源，不能推断每个玩家的历史连接。
+
+| `ipStatus` | 含义 |
+| --- | --- |
+| `proxy-off` | 本机连接未启用反代信任，本机隔离测试中属正常现象 |
+| `missing-header` | 已信任同机反代，但没有可用的非回环地址 |
+| `forwarded` | 取得有效转发地址，支持 `IPv4:端口` 和 `[IPv6]:端口` |
+| `direct` / `unknown` | 非回环直连 / 无法识别连接地址 |
+
+管理列表将空值、无效地址、历史回环地址统一返回为 `last_ip: ""`，界面显示「暂无记录」。查询列表不会批量改写历史记录。玩家下次登录或发起已认证的归档等请求时，有效地址才会更新记录。缺少有效地址时保留上次有效 IP。
 
 ### 玩家账号 HTTPS 直连（可选）
 
@@ -83,13 +111,13 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - `DIRECT_TLS_CERT`：PEM 证书链的绝对路径。证书必须受玩家浏览器信任，且 SAN 包含客户端实际访问的公网 IP，不是仅签给域名的证书。
 - `DIRECT_TLS_KEY`：对应私钥的绝对路径，仅授权服务运行用户读取。证书和私钥放在仓库外，续期后重启 v2 加载新证书。
 
-该监听与本机 HTTP 入口共用 `PORT`（默认 9191），只允许 `/api/health` 和 `/api/auth/` 下的 `register`、`login`、`me`、`title`、`points`、`redeem`、`refund`、`logout`，仅使用 Bearer，不接受代理头或后台 Cookie。工坊和基础道具均通过正常 HTTPS 反代入口访问。先确认本机监听正确，再单独放行该接口的 TCP 端口，从外部使用 `curl -fsS https://<公网IPv4>:9191/api/health` 验证证书和服务名称。不要开放管理用的 HTTP 监听，勿关闭证书校验。直连时客户端网络工具可看到目标 IP。
+该监听与本机 HTTP 入口共用 `PORT`（默认 9191），只允许 `/api/health`、`/api/archive`、`/api/quests/claim` 和 `/api/auth/` 下的 `register`、`login`、`me`、`title`、`points`、`redeem`、`refund`、`logout`，仅使用 Bearer，不接受代理头或后台 Cookie。工坊和基础道具均通过正常 HTTPS 反代入口访问。先确认本机监听正确，再单独放行该接口的 TCP 端口，从外部使用 `curl -fsS https://<公网IPv4>:9191/api/health` 验证证书和服务名称。不要开放管理用的 HTTP 监听，勿关闭证书校验。直连时客户端网络工具可看到目标 IP。
 
 ### 升级与备份
 
 **新版首次启动前备份实际 `DATABASE_PATH` 指向的整库**（默认 `server/data/workshop-v2.sqlite`）。建议先停止所有写入该库的进程，再将主文件和仍存在的同名 `-wal`、`-shm` 文件一起复制到独立备份目录，确认副本可恢复。不要在服务写入时单独复制主文件，也不要把不同时间的主文件和 WAL 混用。回滚数据库前先停服，恢复同一批备份并使用匹配的服务版本。
 
-沿用已有 v2 库；启动时自动迁移工坊索引、互动、称号、积分和收录数据，并在独立事务中创建 `default_items`（商品）与 `default_item_catalog`（目录版本）。无需手工删表、重建库或从普通工坊导入。新目录初始为空，重复启动不会清空目录或重置版本。玩家更新前也应备份本地世界书。
+沿用已有 v2 库；启动时自动迁移工坊索引、互动、称号、积分和收录数据，并在独立事务中创建 `default_items`（商品）、`default_item_catalog`（目录版本）、`user_archive`（账号归档）、`point_ledger`（积分流水）和 `quest_claims`（任务领取记录）。无需手工删表、重建库或从普通工坊导入。新目录初始为空，重复启动不会清空目录或重置版本。玩家更新前也应备份本地世界书。
 
 ## API
 
@@ -101,6 +129,27 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - `POST /api/items`
 - `POST /api/items/:id/report`，请求体：`{"reason":"举报理由"}`
 
+### v2 商品包文案与恢复
+
+基础道具的 `item`、私人归档的 `data` 和交易所 `content` 中的完整 `arcadia-item` v2 商品包共用以下规则。`lore` 和 `display` 是对象。除 `lore.keywords` 外，表中的文案可省略或使用空字符串。字段按 Unicode 码点计数，换行也计入长度。
+
+| 字段 | 上限 | 格式 |
+| --- | ---: | --- |
+| `lore.keywords` | 12 项，每项 40 字 | 必填数组，可为 `[]`。每项为非空单行文本，去掉首尾空白后不得以 `/` 开头 |
+| `lore.mechanism_usage` | 1850 | 多行使用方法与机制 |
+| `lore.scenarios` | 800 | 多行使用场景 |
+| `lore.safety_override` | 800 | 多行安全覆盖 |
+| `lore.ai_directive` | 1000 | 多行 AI 须知 |
+| `lore.background` | 800 | 兼容旧版，可多行 |
+| `lore.usage`、`lore.mechanism`、`lore.limitations` | 各 500 | 兼容旧版，可多行 |
+| `display.summary`、`display.cover`、`display.author_note` | 分别 200、400、320 | 单行纯文本 |
+
+多行文案允许 LF、CR 和制表符。服务端保留原文，拒绝超长文本、其他控制字符、HTML 和模板宏。完整包长度上限为 20000 个 UTF-16 代码单元，交易所按原始 JSON 字符串计算。HTTP 请求体上限为 128 KiB。
+
+新旧字段可以共存，服务端不合并、不截断、不回写历史包。编辑器优先使用非空的 `mechanism_usage` 和 `safety_override`，缺失时分别从 `background`、`usage`、`mechanism` 拼接和从 `limitations` 回填。三个旧字段填满后加上中文标签和分段共 1817 字，仍可重新保存。
+
+交易所发布、后台写入或转入工坊、首次收录时都会校验完整商品包的物品资料、AI 须知和发布信息。收录价和单次兑换价均须为 0 至 999999999 的整数。缺少兑换价的旧商品需要作者补价后才能首次收录。字段错误返回 400，首次收录失败不扣分、不生成授权。历史纯文本和只含索引信息、价格等的精简记录沿用原行为。恢复私人道具或草稿时读取 `item.data`，恢复兑换权时解析 `kind=license` 的原始 `item.content`，无需重新收录，也不依赖当前在售版本。
+
 ### 普通工坊与账号
 
 以下接口沿用现有账号登录和封禁检查。酒馆使用 `POST /api/auth/login` 返回的 `token`，请求头为 `Authorization: Bearer <token>`。普通工坊根路径为 `/api/worldbook/workshop`，与主世界书 `/api/worldbook` 分开。
@@ -110,6 +159,19 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **互动**：`POST /api/worldbook/workshop/:id/like`、`/dislike` 同选取消、异选切换；`/report` 每账号一次，累计 10 次转入待审。`/download` 统计下载，独立收录人数按用户去重。
 - **收录**：`POST /api/worldbook/workshop/:id/collect` 提交 `{free, expectedPrice, ifUpdatedAt}`，`free` 为布尔值。首次收录检查上架状态、版本和 `meta.point_price`，付费收录与扣分、保存快照、计数在同一事务内完成；余额不足返回 402，版本或价格变化返回 409。重复收录返回原快照和 `alreadyOwned: true`，不重复扣分，即使原作修改或删除也不覆盖快照。
 - **积分和称号**：`GET /api/auth/me` 返回当前账号的 `points` 和 `creator`。`POST /api/auth/points` 设置本人积分（0 至 999999999），`/api/auth/redeem` 提交 `{operationId, price}`，`/api/auth/refund` 提交 `{operationId}`，同账号按 32 位十六进制操作号幂等处理。`POST /api/auth/title` 以 `{title}` 佩戴已解锁称号。作品数、点赞、下载和去重收录人数按已发布作品统计；公开留言保留发布时的身份快照，匿名留言不公开账号信息。
+
+### 玩家归档、授权快照、积分流水与任务奖励
+
+这些接口与账号 API 使用相同的登录、封禁校验和账号隔离；也可通过玩家 HTTPS 直连入口使用 Bearer。分页统一返回 `{items, total, offset, limit}`；`offset` 默认 0、范围 0 至 1000000000，`limit` 默认 50、范围 1 至 100。
+
+- **读取归档**：`GET /api/archive?kind=private|draft|favorite|license|ledger&offset=0&limit=50`，`kind` 每次只能选一个。
+- **私人道具**：`POST /api/archive` 接受 `{kind:"private", id, expectedRevision, data}`。`data` 必须是标准 `arcadia-item` v2 包，`meta.id` 必须等于 `id`、`meta.point_price` 必须为数字 `0`，其余内容沿用基础道具验证；作者由服务端写为当前账号，不做重名检查。响应 `{item:{id,revision,data,updatedAt}}`。
+- **未发布草稿**用 `kind:"draft"`，`data` 结构为 `{values, section}`，`section` 为 `basic`、`lore` 或 `offer`。`values` 是扁平对象，值均为字符串，允许空值和未完成文案。支持上表中去掉 `lore.` 和 `display.` 前缀的全部字段，以及 `item_name`、`item_type`、`quantity`、`unit`、`quality`、`slot`、`form`、`wear_state`、`durability`、`item_attr`、`effect`、`origin`、`price`、`category`、`world`、`tags`、`point_price`、`redeem_price`、`instruction`。草稿的 `keywords` 是最多 1200 字的编辑器原文，编译后才变为数组。`effect`、`tags`、`keywords`、`instruction` 可以换行。展示字段仍为单行。拒绝未知字段，不保存账号、owner、引用或密钥字段。单条序列化数据最多 64 KiB。
+- **收藏**：`kind:"favorite"` 使用 `id` 作为已发布 offer ID，`data` 形状为 `{name,author}`。服务端从真实已发布作品取得并存储名称、作者，不信任客户端值。收藏 GET 条目另含 `offer`：返回最新可见作品（与当前工坊列表单条结构相同），作品已下架、删除或待审时为 `null`。
+- **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。
+- **积分流水**：`kind:"ledger"` 只读，单条为 `{id,kind,amount,balance,label,createdAt}`，按最新优先。`kind` 为 `set`、`collect`、`redeem`、`refund`、`quest`；`amount` 是带符号的实际变动，免费收录记录为 0。设置积分、付费/免费收录、兑换、退款和任务领奖都与对应余额操作在同一 SQLite 事务写入；可选兑换标签通过 `/api/auth/redeem` 的 `label` 传入，退款沿用原兑换标签。
+- **修订与删除**。向 `POST /api/archive` 新建时传 `expectedRevision:0`，更新时传当前归档修订号。成功后修订号加一。删除时传 `{kind,id,expectedRevision,remove:true}`。更新和删除可额外传 `ifUpdatedAt`，值为上次读取的 `updatedAt` 原文。建议两者一起提交，以识别另一台设备删除后用同一 ID 重建且修订号相同的记录。任一条件不匹配时返回 409，请刷新后核对。删除后用 `expectedRevision:0` 重建，不带 `ifUpdatedAt`。归档 ID 允许 1–96 位 ASCII 字母、数字、点、下划线或短横线。`license` 和 `ledger` 只读。
+- **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 必须为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。返回 `{points,alreadyClaimed}`；同账号同 `questId` 幂等。若余额上限 999999999 会被奖励突破，返回 409 且不写领取记录、不改变余额，之后可安全重试。
 
 ### 基础道具目录
 
@@ -130,7 +192,13 @@ proxy_set_header X-Forwarded-For $remote_addr;
       "tags": ["魔法", "记忆"], "point_price": 0, "redeem_price": 12
     },
     "item": { "item_name": "回音石", "item_type": "道具", "quantity": 1, "unit": "枚", "quality": "非凡", "effect": ["回放声音"] },
-    "lore": { "keywords": ["回音"], "usage": "握在手心" },
+    "lore": {
+      "keywords": ["回音", "留声石"],
+      "mechanism_usage": "握在手心录音。\n轻敲两次回放。",
+      "scenarios": "旅行途中记录鸟鸣。\n归家后播放。",
+      "safety_override": "仅回放已录制的声音。",
+      "ai_directive": "描述回放时注明声音的来源。"
+    },
     "display": { "summary": "记录沿途的声音" }
   }
 }
@@ -138,7 +206,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 
 - 新建用 `expectedRevision: 0`、`meta.revision: 1`。更新保留 `meta.id`，传入当前修订号 `n` 和新修订号 `n+1`。可改名；去掉首尾空白后的名称在基础目录内唯一。发布不会写入普通工坊、主世界书或收录表。
 - `meta.id` 为 1 至 96 个英文字母、数字、下划线、点或短横线。`meta.point_price` 必须为数字 0，`redeem_price` 必填且为 0 至 999999999 的整数。标签和品质使用 `src/workshop-vocabulary.js` 的固定词库，数量为 1 至 9999 的整数；装备、饰品或指定部位的商品必须有非空部位且数量为 1。
-- 仅接受规定字段和单行纯文本。`effect` 和 `keywords` 各最多 12 项，每项分别最多 220、40 个字符；效果不含分号，名称和关键词不可用 `/` 开头。拒绝自定义字段、模板宏、HTML、原始 `content`、`strategy`、`position` 等。序列化商品包长度上限 20000，HTTP 请求体上限 128 KiB。
+- 文案遵循上方 v2 商品包规则。`meta` 和 `item` 中的文本保持单行。`item.effect` 最多 12 项，每项最多 220 字且不含分号，名称不可用 `/` 开头。拒绝自定义字段、原始 `content`、`strategy`、`position` 等。
 - 成功返回 HTTP 200 和 `{item, version}`，`item.meta.author` 由服务器写为本次发布者的当前用户名。商品写入和目录版本加一在同一事务中完成。结构错误返回 400，未登录 401，禁止访问或非管理员写入 403，过期、跳号、重复创建或同名冲突 409；失败不增加版本。
 
 ## 聊天与管理

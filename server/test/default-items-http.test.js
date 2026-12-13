@@ -194,6 +194,35 @@ function seedLegacy(db) {
     .run(account.username, createHash('sha256').update(account.password).digest('hex'));
 }
 
+test('multiline catalog, archive and collected product survive closing and reopening a temporary database', async t => {
+  const { api, admin, reader, user, filename, stop } = await start(t, seedLegacy);
+  const pack = product('reopen.echo');
+  const { id } = pack.meta;
+  pack.lore = { keywords: ['回声', '山谷'], mechanism_usage: '录音\n' + '声'.repeat(1847),
+    scenarios: '森林\n草地', safety_override: '限制\n条件', ai_directive: '场景一\n场景二' };
+  await api(route, admin, publish(pack));
+  const draft = { section: 'lore', values: { ...pack.lore, keywords: pack.lore.keywords.join('，') } };
+  const save = async (kind, data) => (await api('/api/archive', reader, { kind, id, data, expectedRevision: 0 })).item;
+  const personal = await save('private', pack);
+  const savedDraft = await save('draft', draft);
+  const market = '/api/worldbook/workshop';
+  const { item } = await api(market, admin, { name: '重启测试', content: JSON.stringify(pack) }, 201);
+  const snapshot = await api(`${market}/${item.id}/collect`, reader, { free: false, expectedPrice: 0, ifUpdatedAt: item.updatedAt });
+  await stop();
+
+  const db = openDatabase(filename);
+  try {
+    const repo = createRepository(db);
+    const page = kind => repo.pageArchive(user.id, kind, 0, 50).items;
+    assert.deepEqual(repo.pageDefaultItems().items, [pack]);
+    assert.deepEqual(page('private'), [personal]);
+    assert.deepEqual(page('draft'), [savedDraft]);
+    assert.deepEqual(page('license'), [snapshot.item]);
+    assert.deepEqual(JSON.parse(snapshot.item.content), pack);
+    assert.deepEqual(db.pragma('foreign_key_check'), []);
+  } finally { db.close(); }
+});
+
 test('legacy SQLite: identical ids and names cannot cross into books, workshop or purchases; reopen preserves version', async t => {
   const { api, admin, reader, filename, stop } = await start(t, seedLegacy);
   const market = '/api/worldbook/workshop';

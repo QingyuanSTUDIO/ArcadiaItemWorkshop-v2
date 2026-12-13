@@ -11,7 +11,7 @@ export function mount(me) {
     <label class="search">${icon('Search')}<input type="search" aria-label="查找用户" id="query" placeholder="搜索用户名或 IP"></label>
     <select id="role" aria-label="角色"><option value="">全部角色</option><option value="admin">管理员</option><option value="user">玩家</option></select>
     <select id="filter" aria-label="账号状态"><option value="all">全部状态</option><option value="active">最近活跃</option><option value="banned">已封禁</option><option value="muted">禁言中</option><option value="missing">IP 待更新</option></select>
-    </div><div id="users"></div>
+    </div><p id="ip-status" class="hint" role="status" hidden></p><div id="users"></div>
     <dialog id="person" aria-labelledby="personName"></dialog>`;
   $('query').value = new URLSearchParams(location.search).get('q') || '';
   function render() {
@@ -22,7 +22,7 @@ export function mount(me) {
     rows = all.slice(offset, offset+size);
     $('users').innerHTML = `<table class="directory"><thead><tr><th>用户</th><th>角色</th><th>最近 IP</th><th>账号状态</th><th>最后更新</th><th>操作</th></tr></thead><tbody>${rows.map((u,i) => `<tr>
       <td><div class="row person">${avatar(u.username)}<b>${esc(u.username)}</b>${u.id === me.id ? badge('我','blue') : ''}</div></td>
-      <td>${u.role === 'admin' ? badge('管理员','iris') : '玩家'}</td><td data-label="最近 IP" class="ip">${esc(realIp(u)) || '<small>待更新</small>'}</td>
+      <td>${u.role === 'admin' ? badge('管理员','iris') : '玩家'}</td><td data-label="最近 IP" class="ip">${esc(realIp(u)) || '<small>暂无记录</small>'}</td>
       <td>${status(u)}</td><td data-label="更新">${date(u.updated_at)}</td>
       <td><button class="plain link" data-user="${i}" aria-label="管理 ${esc(u.username)}">${u.id === me.id ? '详情' : '管理'}${icon('ChevronRight')}</button></td></tr>`).join('')}</tbody></table>
       ${rows.length ? '' : empty('没有匹配的用户')}${pager(offset,size,all.length)}`;
@@ -30,7 +30,15 @@ export function mount(me) {
     $('next').onclick = () => { offset += size; render(); };
   }
   async function refresh() {
-    users = (await api('admin/users')).users;
+    const result = await api('admin/users');
+    users = result.users;
+    const hint = $('ip-status');
+    hint.textContent = ({
+      'proxy-off':'当前请求来自本机，反代信任未开启。如使用同机 Nginx，请核对 TRUST_PROXY=true 和 PM2 进程环境。',
+      'missing-header':'当前请求没有可用的客户端地址。请检查同机反代是否覆盖 X-Real-IP 或 X-Forwarded-For。',
+      'unknown':'无法识别当前连接地址。',
+    })[result.ipStatus] || (users.some(u => !realIp(u)) ? '未记录地址的历史账号将在下次有效访问时更新。' : '');
+    hint.hidden = !hint.textContent;
     render();
   }
   function details(u) {
@@ -38,7 +46,7 @@ export function mount(me) {
     const dlg = $('person');
     const banButton = (method, banned, name, unavailable = false) => `<button data-method="${method}" class="${banned ? '' : 'danger'}" ${unavailable && !banned ? 'disabled' : ''}>${icon(banned ? 'ShieldCheck' : 'Ban')}${banned ? '解封' : '封禁'}${name}</button>`;
     dlg.innerHTML = `<div class="row">${avatar(u.username)}<h2 id="personName">${esc(u.username)}</h2>${badge(self ? '当前账号' : admin ? '管理员' : '玩家','iris')}<div class="spacer"></div><button id="close" class="plain icon" aria-label="关闭">${icon('X')}</button></div>
-      <dl><dt>账号状态</dt><dd>${status(u)}</dd><dt>最近 IP</dt><dd>${esc(ip) || '待更新'}</dd><dt>注册时间</dt><dd>${date(u.created_at)}</dd><dt>最后更新</dt><dd>${date(u.updated_at)}</dd>
+      <dl><dt>账号状态</dt><dd>${status(u)}</dd><dt>最近 IP</dt><dd>${esc(ip) || '暂无记录'}</dd><dt>注册时间</dt><dd>${date(u.created_at)}</dd><dt>最后更新</dt><dd>${date(u.updated_at)}</dd>
       ${u.account_banned ? `<dt>账号封禁至</dt><dd>${date(u.ban_until)}</dd>` : ''}${u.ip_banned ? `<dt>IP 封禁至</dt><dd>${date(u.ip_ban_until)}</dd>` : ''}</dl>
       ${self ? '' : `<div class="row separated"><strong>角色权限</strong><div class="spacer"></div><button id="setRole">${icon('UserCog')}设为${admin ? '普通用户' : '管理员'}</button></div>
         <div class="row separated"><strong>封禁时长</strong><div class="spacer"></div><select id="duration" aria-label="封禁时长">${durationOptions}</select></div>

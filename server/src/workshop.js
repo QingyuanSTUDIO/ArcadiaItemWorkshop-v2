@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { equippedTitle } from './creator.js';
-import { parseWorkshopPackage } from './workshop-vocabulary.js';
+import { validateWorkshopProduct } from './workshop-vocabulary.js';
 
 export function installWorkshopInteractions(db) {
   db.transaction(() => {
@@ -69,6 +69,13 @@ export function createWorkshop(db, entryRow, points) {
     return describe([row], viewerId)[0];
   }
 
+  function publishedItem(id, viewerId) {
+    const row = db.prepare(`SELECT e.*, u.username AS author_name, u.role, u.creator_flags, u.equipped_title
+      FROM worldbook_entries e LEFT JOIN users u ON u.id = e.author_id
+      WHERE e.id = ? AND e.module = 'workshop' AND e.moderation_status = 'published'`).get(id);
+    return row ? describe([row], viewerId)[0] : null;
+  }
+
   const save = db.transaction(entry => {
     const { id, authorId, name, uid, worldbookName, createOnly, ifUpdatedAt } = entry;
     if ((createOnly && id) || (!id && ifUpdatedAt !== undefined)) return { kind: 'conflict' };
@@ -132,13 +139,14 @@ export function createWorkshop(db, entryRow, points) {
     if (!row) return { kind: 'missing' };
     const { updated_at, ...item } = row;
     if (updated_at !== ifUpdatedAt) return { kind: 'conflict' };
-    const pack = parseWorkshopPackage(item.content);
+    // This can predate validation on publish. Validate before any debit.
+    const pack = validateWorkshopProduct(item.content);
     const price = pack?.meta?.point_price;
     if (!pack?.item || typeof pack.item !== 'object' || Array.isArray(pack.item) || !Number.isSafeInteger(price) || price < 0) {
       return { kind: 'invalid' };
     }
     if (price !== expectedPrice) return { kind: 'conflict' };
-    const remaining = free ? points.balance(userId) : points.debit(userId, price);
+    const remaining = points.collect(userId, price, { free, label: item.name, referenceId: id });
     if (remaining === undefined) return { kind: 'insufficient' };
     db.prepare(`INSERT INTO workshop_collections(user_id, entry_id, name, content, author_name)
       VALUES (@userId, @id, @name, @content, @authorName)`).run({ userId, ...item });
@@ -171,5 +179,5 @@ export function createWorkshop(db, entryRow, points) {
     return { kind: 'accepted', item: itemFor(id, userId) };
   });
 
-  return { describe, save: save.immediate, download: download.immediate, collect: collect.immediate, react: react.immediate };
+  return { describe, getPublishedItem: publishedItem, save: save.immediate, download: download.immediate, collect: collect.immediate, react: react.immediate };
 }

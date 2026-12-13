@@ -10,7 +10,7 @@ import path from 'node:path';
 import net from 'node:net';
 import https from 'node:https';
 
-test('separate TLS listener supports only player account API, no cookies or admin routes', async t => {
+test('separate TLS listener serves player accounts and drafts without cookies or admin routes', async t => {
   const gitSsl = 'C:/Program Files/Git/usr/bin/openssl.exe';
   const openssl = process.platform === 'win32' && existsSync(gitSsl) ? gitSsl : 'openssl';
   if (spawnSync(openssl,['version']).error?.code === 'ENOENT') return t.skip('OpenSSL required for ephemeral TLS test');
@@ -57,8 +57,15 @@ test('separate TLS listener supports only player account API, no cookies or admi
   assert.equal(login.status,200);
   assert.ok(login.token && !login.headers['set-cookie']);
   assert.equal((await call('/api/auth/me',undefined,login.token)).user.username, player.username);
+  const data = { section: 'lore', values: { keywords: '回音，山谷', mechanism_usage: '轻敲\n回放',
+    scenarios: '山谷\n林间', safety_override: '天亮\n启用', ai_directive: '只描述\n听到的声音' } };
+  const saved = await call('/api/archive', { kind: 'draft', id: 'echo', expectedRevision: 0, data }, login.token);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await call('/api/archive?kind=draft', undefined, login.token)).items[0].data, data);
   assert.equal((await call('/api/auth/logout',{},login.token)).status,200);
-  for (const route of ['/admin','/api/admin/users','/api/admin/login','/api/chat/messages']) assert.equal((await call(route)).status,404);
+  for (const route of ['/admin','/api/admin/users','/api/admin/login','/api/chat/messages','/api/default-items','/api/worldbook/workshop']) {
+    assert.equal((await call(route)).status, 404);
+  }
   const response = await fetch(`http://127.0.0.1:${port}/admin`);
   assert.equal(response.status,200);
   assert.match(await response.text(),/工坊 v2/);

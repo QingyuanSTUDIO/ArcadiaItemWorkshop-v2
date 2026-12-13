@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import { createHash, randomInt } from 'node:crypto';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { parseWorkshopPackage } from './workshop-vocabulary.js';
+import { parseWorkshopPackage, validateWorkshopProduct } from './workshop-vocabulary.js';
 import { createWorkshop, entryTimestamp, installWorkshopInteractions } from './workshop.js';
 import { createCreatorStore, equippedTitle, installCreatorTitles } from './creator.js';
 import { createPointStore, MAX_POINTS } from './points.js';
 import { createDefaultItemStore, installDefaultItems } from './default-items.js';
+import { createArchiveStore, installAccountData } from './archive.js';
 
 function installWorkshopFacets(db) {
   // Only migration and writes parse content. The list/count queries use ordinary SQLite indexes.
@@ -234,6 +235,7 @@ export function openDatabase(filename) {
   `);
   installWorkshopFacets(db);
   installWorkshopInteractions(db);
+  installAccountData(db);
   installCreatorTitles(db);
   installDefaultItems(db);
   return db;
@@ -267,6 +269,7 @@ export function createRepository(db, reportLimit = 5) {
   });
   const points = createPointStore(db);
   const workshop = createWorkshop(db, entryRow, points);
+  const archive = createArchiveStore(db, workshop);
   const defaultItems = createDefaultItemStore(db);
   const creators = createCreatorStore(db);
   const terminalFor = id => String(createHash('sha256').update(id).digest().readUInt32BE() % 1000000).padStart(6, '0');
@@ -359,6 +362,7 @@ export function createRepository(db, reportLimit = 5) {
       return result.changes ? getUserById.get(id) : null;
     },
     saveAdminEntry(entry) {
+      if (entry.module === 'workshop') validateWorkshopProduct(entry.content);
       const other = db.prepare(`SELECT id FROM worldbook_entries WHERE module=@module
         AND worldbook_name=@worldbookName AND uid=@uid AND id<>@id`).get(entry);
       if (other) return null;
@@ -394,6 +398,11 @@ export function createRepository(db, reportLimit = 5) {
     setPoints: points.set,
     redeemPoints: points.redeem,
     refundPoints: points.refund,
+    claimQuest: points.claimQuest,
+    pagePointLedger: points.pageLedger,
+    saveArchiveItem: archive.save,
+    removeArchiveItem: archive.remove,
+    pageArchive: archive.page,
     pageDefaultItems: defaultItems.page,
     publishDefaultItem: defaultItems.publish,
     collectWorkshopEntry: workshop.collect,
@@ -481,6 +490,7 @@ export function createRepository(db, reportLimit = 5) {
       const module = targetModule === 'review' ? 'workshop' : targetModule;
       const moderationStatus = targetModule === 'review' ? 'review' : 'published';
       if (!['worldbook', 'workshop'].includes(module)) return { kind: 'invalid' };
+      if (targetModule === 'workshop') validateWorkshopProduct(source.content);
       const targetByName = db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND name = ? LIMIT 1').get(module, source.name);
       const target = targetByName || db.prepare('SELECT * FROM worldbook_entries WHERE module = ? AND worldbook_name = ? AND uid = ? LIMIT 1').get(module, source.worldbook_name, source.uid);
       if (target && target.author_id !== source.author_id) return { kind: 'conflict' };

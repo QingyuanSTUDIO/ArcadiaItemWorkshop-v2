@@ -6,6 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CATEGORIES, ValidationError, validateItem, validateReport } from './validation.js';
+import { validateArchiveRequest, validateQuestClaim } from './archive.js';
 import { createRepository, openDatabase } from './database.js';
 import { entryTimestamp } from './workshop.js';
 import { MAX_POINTS } from './points.js';
@@ -20,7 +21,7 @@ const PORT = parseInteger(process.env.PORT, 9191, 1, 65535);
 const HOST = process.env.HOST || '127.0.0.1';
 const MAX_BODY_BYTES = 128 * 1024;
 const allowedOrigins = new Set((process.env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
-const trustProxy = process.env.TRUST_PROXY === 'true';
+const trustProxy = /^(true|1)$/i.test(process.env.TRUST_PROXY?.trim() || '');
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = parseInteger(process.env.SESSION_TTL_HOURS, 24 * 30, 1, 24 * 365) * 60 * 60 * 1000;
@@ -54,6 +55,17 @@ function loadEnvFile(filename) {
 function parseInteger(value, fallback, min, max) {
   const number = Number(value);
   return Number.isInteger(number) && number >= min && number <= max ? number : fallback;
+}
+
+function archivePageValue(params, key, fallback, min, max) {
+  const raw = params.get(key);
+  if (raw === null) return fallback;
+  if (!/^\d+$/.test(raw)) throw new ValidationError(`${key} 必须是 ${min} 至 ${max} 的整数`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    throw new ValidationError(`${key} 必须是 ${min} 至 ${max} 的整数`);
+  }
+  return value;
 }
 
 function banUntil(value) {
@@ -299,7 +311,7 @@ const adminFiles = new Map([
 
 const accountProfile = user => ({ ...user, creator: repository.getCreator(user.id) });
 const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/title',
-  '/api/auth/points', '/api/auth/redeem', '/api/auth/refund', '/api/auth/logout']);
+  '/api/auth/points', '/api/auth/redeem', '/api/auth/refund', '/api/auth/logout', '/api/archive', '/api/quests/claim']);
 async function handle(req, res, direct = false) {
   req.network = requestNetwork(req, { allowedOrigins, trustProxy: !direct && trustProxy });
   if (direct) req.network.allowCookie = false;
@@ -374,10 +386,47 @@ async function handle(req, res, direct = false) {
       const operationId = body.operationId.toLowerCase();
       const redeem = url.pathname === '/api/auth/redeem';
       if (redeem && (!Number.isSafeInteger(body.price) || body.price < 0)) throw new ValidationError('price 必须为非负整数');
-      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price) : repository.refundPoints(user.id, operationId);
+      let label = '';
+      if (redeem && body.label !== undefined) {
+        if (typeof body.label !== 'string' || [...body.label].length > 80 || /[\u0000-\u001f<>]|\{\{|\}\}/u.test(body.label)) {
+          throw new ValidationError('label 必须是不超过 80 个字符的纯文本');
+        }
+        label = body.label;
+      }
+      const result = redeem ? repository.redeemPoints(user.id, operationId, body.price, label) : repository.refundPoints(user.id, operationId);
       if (result.kind === 'missing') return send(req, res, 404, { error: '找不到本人的兑换记录' });
       if (result.kind === 'conflict') return send(req, res, 409, { error: '操作编号对应的价格不一致' });
       if (result.kind === 'insufficient') return send(req, res, 402, { error: '积分不足' });
+      return send(req, res, 200, result);
+    }
+    if (url.pathname === '/api/archive' && (req.method === 'GET' || req.method === 'POST')) {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      if (req.method === 'GET') {
+        const kind = url.searchParams.get('kind');
+        if (!['private', 'draft', 'favorite', 'license', 'ledger'].includes(kind)) {
+          throw new ValidationError('kind 必须是 private、draft、favorite、license 或 ledger');
+        }
+        const offset = archivePageValue(url.searchParams, 'offset', 0, 0, 1_000_000_000);
+        const limit = archivePageValue(url.searchParams, 'limit', 50, 1, 100);
+        const page = kind === 'ledger'
+          ? repository.pagePointLedger(user.id, offset, limit)
+          : repository.pageArchive(user.id, kind, offset, limit);
+        return send(req, res, 200, page);
+      }
+      const command = validateArchiveRequest(await readBody(req), user.username);
+      const result = command.remove
+        ? repository.removeArchiveItem(user.id, command)
+        : repository.saveArchiveItem(user.id, command);
+      if (result.kind === 'missingOffer') return send(req, res, 404, { error: '作品不存在或已下架，不能收藏' });
+      if (result.kind === 'missing') return send(req, res, 404, { error: '归档条目不存在' });
+      if (result.kind === 'conflict') return send(req, res, 409, { error: '归档修订号冲突，请刷新后重试' });
+      return send(req, res, 200, command.remove ? { ok: true } : { item: result.item });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/quests/claim') {
+      const user = requireUserWithBan(req, res); if (!user) return;
+      const { questId, reward, title } = validateQuestClaim(await readBody(req));
+      const result = repository.claimQuest(user.id, questId, reward, title);
+      if (result.kind === 'overflow') return send(req, res, 409, { error: '奖励超过积分余额上限，未领取' });
       return send(req, res, 200, result);
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -440,9 +489,9 @@ async function handle(req, res, direct = false) {
         const users = repository.listUsers().map(user => {
           const ip = bannableIp(user.last_ip);
           const ip_bannable = Boolean(ip && user.id !== admin.id && ip !== req.network.clientIp);
-          return { ...user, ip_bannable, ...(!ip ? { ip_banned: false, ip_ban_until: null } : {}) };
+          return { ...user, last_ip: ip, ip_bannable, ...(!ip ? { ip_banned: false, ip_ban_until: null } : {}) };
         });
-        return send(req, res, 200, { users });
+        return send(req, res, 200, { users, ipStatus: req.network.ipStatus });
       }
       if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'admin' && parts[2] === 'users' && parts[4] === 'ban') {
         const id = decodePathPart(parts[3]);
