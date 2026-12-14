@@ -7,6 +7,8 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CATEGORIES, ValidationError, validateItem, validateReport } from './validation.js';
 import { validateArchiveRequest, validateQuestClaim } from './archive.js';
+import { isSystemTitleName } from './creator.js';
+import { titleQualities } from './titles.js';
 import { createRepository, openDatabase } from './database.js';
 import { entryTimestamp, isWorkshopQueue } from './workshop.js';
 import { MAX_POINTS } from './points.js';
@@ -333,12 +335,24 @@ function sendFile(res, filename, contentType, render) {
 
 const adminVersion = version.replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]);
 const adminFiles = new Map([
-  ...['shell', 'overview', 'users', 'content', 'default-editor', 'chat', 'commission'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
+  ...['shell', 'overview', 'users', 'content', 'default-editor', 'chat', 'commission', 'titles'].map(name => [`${name}.js`, 'text/javascript; charset=utf-8']),
   ['admin.css', 'text/css; charset=utf-8'], ['icons.svg', 'image/svg+xml'],
   ['landscape.png', 'image/png'], ['crest.png', 'image/png'], ['portraits.png', 'image/png'],
 ]);
 
-const accountProfile = user => ({ ...user, creator: repository.getCreator(user.id) });
+const accountProfile = user => ({ ...user, ...(isAdminUser(user) && canManageRoles(user) ? { canManageTitles: true } : {}), creator: repository.getCreator(user.id) });
+
+function validateCustomTitle(body) {
+  if (body?.remove === true && Object.keys(body).length === 1) return null;
+  if (!body || typeof body.name !== 'string' || !titleQualities.includes(body.quality) ||
+      Object.keys(body).some(key => key !== 'name' && key !== 'quality')) throw new ValidationError('请填写称号名称并选择品级');
+  const name = body.name.trim().normalize('NFC');
+  if (!name || [...name].length > 24 || /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069<>]/u.test(name) || /\{\{|\}\}/.test(name)) {
+    throw new ValidationError('称号须为 1 至 24 个可显示字符，不允许控制字符或标记');
+  }
+  if (isSystemTitleName(name.normalize('NFKC'))) throw new ValidationError('不能使用系统称号名称');
+  return { name, quality: body.quality };
+}
 const licenseRoutes = new Set(['/api/license-updates/check', '/api/license-updates/update', '/api/license-updates/restore']);
 const redemptionRoutes = new Set(['/api/auth/redeem', '/api/auth/redeem/confirm', '/api/auth/refund']);
 const playerRoutes = new Set(['/api/health', '/api/auth/login', '/api/auth/register', '/api/auth/me', '/api/auth/title',
@@ -357,7 +371,7 @@ async function handle(req, res, direct = false) {
     if (req.method === 'OPTIONS') return send(req, res, 204, null);
     if (req.method === 'GET' && parts[0] === 'admin' && parts.length <= 2) {
       const name = parts[1] || 'index';
-      if (['index', 'users', 'content', 'chat', 'commission'].includes(name)) {
+      if (['index', 'users', 'content', 'chat', 'commission', 'titles'].includes(name)) {
         res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
         return sendFile(res, path.join(ROOT, 'admin', 'console.html'), 'text/html; charset=utf-8',
           html => html.replaceAll('__ARCADIA_VERSION__', () => adminVersion));
@@ -396,8 +410,10 @@ async function handle(req, res, direct = false) {
     if (req.method === 'POST' && url.pathname === '/api/auth/title') {
       const user = requireUserWithBan(req, res); if (!user) return;
       const body = await readBody(req);
-      if (typeof body?.title !== 'string' || !body.title.trim()) throw new ValidationError('请选择称号');
-      if (!repository.equipTitle(user.id, body.title.trim())) return send(req, res, 403, { error: '该称号尚未解锁或不可佩戴' });
+      const byId = body?.titleId !== undefined;
+      const value = byId ? body.titleId : body?.title;
+      if (typeof value !== 'string' || !value.trim() || value.length > 100) throw new ValidationError('请选择称号');
+      if (!repository.equipTitle(user.id, value.trim(), byId)) return send(req, res, 403, { error: '该称号尚未解锁或不可佩戴' });
       return send(req, res, 200, { user: accountProfile(repository.getUser(user.id)) });
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/points') {
@@ -490,10 +506,10 @@ async function handle(req, res, direct = false) {
     }
     if (req.method === 'POST' && url.pathname === '/api/quests/claim') {
       const user = requireUserWithBan(req, res); if (!user) return;
-      const { questId, reward, title } = validateQuestClaim(await readBody(req));
-      const result = repository.claimQuest(user.id, questId, reward, title);
+      const { questId, reward, title, rank, completion } = validateQuestClaim(await readBody(req));
+      const result = repository.claimQuest(user.id, questId, reward, title, rank, completion);
       if (result.kind === 'overflow') return send(req, res, 409, { error: '奖励超过积分余额上限，未领取' });
-      return send(req, res, 200, result);
+      return send(req, res, 200, { ...result, creator: repository.getCreator(user.id) });
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
       endSession(authToken(req));
@@ -513,6 +529,19 @@ async function handle(req, res, direct = false) {
     if (url.pathname.startsWith('/api/admin/')) {
       const admin = requireAdmin(req, res);
       if (!admin) return;
+      if (parts[2] === 'titles') {
+        if (!canManageRoles(admin)) return send(req, res, 403, { error: '只有主账号可以管理定制称号' });
+        if (req.method === 'GET' && parts.length === 3) {
+          const query = (url.searchParams.get('q') || '').trim().slice(0, 100);
+          return send(req, res, 200, { users: repository.searchCustomTitleUsers(query), qualities: titleQualities });
+        }
+        if (req.method === 'POST' && parts.length === 4) {
+          const id = decodePathPart(parts[3]);
+          const title = validateCustomTitle(await readBody(req));
+          if (!repository.saveCustomTitle(id, title)) return send(req, res, 404, { error: '用户不存在' });
+          return send(req, res, 200, { customTitle: repository.getCustomTitle(id) });
+        }
+      }
       if (url.pathname === '/api/admin/workshop/commission') {
         if (req.method === 'GET') return send(req, res, 200, repository.readWorkshopCommission());
         if (req.method === 'POST') {
@@ -609,6 +638,12 @@ async function handle(req, res, direct = false) {
         return send(req, res, 200, { users, ipStatus: req.network.ipStatus, canManageRoles: canManageRoles(admin) });
       }
       const userAction = parts.length === 5 && parts[2] === 'users' ? parts[4] : '';
+      if (req.method === 'GET' && userAction === 'titles') {
+        const id = decodePathPart(parts[3]);
+        if (!repository.getUser(id)) return send(req, res, 404, { error: '用户不存在' });
+        const { titleDetails, titles } = repository.getCreator(id);
+        return send(req, res, 200, { titleDetails, titles: titles.filter(title => title.unlocked) });
+      }
       if (req.method === 'POST' && (userAction === 'role' || userAction === 'ban' || url.pathname === '/api/admin/ip-bans')) {
         const body = await readBody(req);
         // Roles and bans can change while the request body is in flight. Read the target after it too.
@@ -828,7 +863,8 @@ async function handle(req, res, direct = false) {
           ...chatIdentity(body), createdAt: now, updatedAt: now });
         if (result.kind === 'muted') return send(req, res, 403, { error: '你已被禁言', until: result.until });
         if (result.kind === 'cooldown') return send(req, res, 429, { error: '发言冷却中', until: result.until }, { 'Retry-After': '10' });
-        return send(req, res, 201, { message: result.message, cooldownUntil: isAdminUser(user) ? null : repository.getChatCooldown(user.id), serverTime: new Date().toISOString() });
+        return send(req, res, 201, { message: result.message, creator: repository.getCreator(user.id),
+          cooldownUntil: isAdminUser(user) ? null : repository.getChatCooldown(user.id), serverTime: new Date().toISOString() });
       }
       if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'chat' && parts[2] === 'messages' && (parts[4] === 'like' || parts[4] === 'dislike')) {
         const result = repository.reactChatMessage(decodePathPart(parts[3]), user.id, parts[4]);

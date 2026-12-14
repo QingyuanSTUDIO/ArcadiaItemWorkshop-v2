@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { equippedTitle } from './creator.js';
 import { validateStoredWorkshopProduct, validateWorkshopContent } from './workshop-vocabulary.js';
 
 export function isWorkshopQueue(module) {
@@ -62,7 +61,7 @@ export function entryTimestamp(previous) {
   return new Date(last >= Date.now() ? last + 1 : Date.now()).toISOString();
 }
 
-export function createWorkshop(db, entryRow, points, readVocabulary) {
+export function createWorkshop(db, entryRow, points, readVocabulary, equippedTitle) {
   function describe(rows, viewerId) {
     const votes = new Map();
     const owned = new Set();
@@ -75,7 +74,13 @@ export function createWorkshop(db, entryRow, points, readVocabulary) {
       const collected = db.prepare(`SELECT entry_id FROM workshop_collections WHERE user_id = ? AND entry_id IN (${placeholders})`);
       for (const id of collected.pluck().all(viewerId, ...ids)) owned.add(id);
     }
-    return rows.map(row => ({ ...entryRow(row), myVote: votes.get(row.id) || '', owned: owned.has(row.id), authorTitle: equippedTitle(row) }));
+    const titles = new Map();
+    return rows.map(row => {
+      if (!titles.has(row.author_id)) titles.set(row.author_id, equippedTitle(row.author_id, row));
+      const authorTitleDetails = titles.get(row.author_id);
+      return { ...entryRow(row), myVote: votes.get(row.id) || '', owned: owned.has(row.id),
+        authorTitle: authorTitleDetails.name, authorTitleDetails };
+    });
   }
 
   function itemFor(id, viewerId) {

@@ -7,6 +7,7 @@ export const avatar = username => {
   return `<span class="avatar face${hash % 12}" aria-hidden="true"></span>`;
 };
 export const badge = (text, kind = '') => `<span class="badge ${kind}">${esc(text)}</span>`;
+export const titleLabel = ({name, quality}) => `<span class="title-label" data-quality="${esc(quality)}"><b>${esc(name)}</b><span class="title-grade">${esc(quality)}</span></span>`;
 export const empty = text => `<div class="empty">${icon('Inbox')}${esc(text)}</div>`;
 export const durationOptions = '<option value="30m">30 分钟</option><option value="12h">12 小时</option><option value="1d" selected>1 天</option><option value="7d">7 天</option><option value="30d">30 天</option><option value="permanent">永久</option>';
 export function date(value) {
@@ -66,6 +67,7 @@ export async function busy(button, fn, errorBox) {
 
 const routes = {
   overview:['管理总览','总览','LayoutDashboard'], users:['用户管理','用户','Users'],
+  titles:['称号管理','称号','ScrollText'],
   content:['内容管理','内容','BookOpen'], vocabulary:['分类词库','词库','Tags','/admin/content?module=vocabulary'],
   chat:['聊天管理','聊天','MessagesSquare'],
   commission:['工坊收益','收益','SlidersHorizontal'],
@@ -80,8 +82,6 @@ document.querySelectorAll('.brand').forEach(el => {
   el.innerHTML = '<img src="/admin/crest.png" width="34" height="34" alt="">阿卡狄亚工坊 <span class="version"></span>';
   el.querySelector('.version').textContent = displayVersion;
 });
-$('nav').innerHTML = Object.entries(routes).map(([key,[title,short,symbol,href]]) =>
-  `<a href="${href || (key === 'overview' ? '/admin' : '/admin/' + key)}" ${key === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span><small>${short}</small></a>`).join('');
 $('title').textContent = name;
 $('trail').innerHTML = `管理后台 ${icon('ChevronRight')} <strong>${name}</strong>`;
 $('logout').innerHTML = icon('LogOut');
@@ -133,9 +133,17 @@ async function start() {
   try { me = (await api('auth/me')).user; }
   catch (e) { return showLogin(e.message === '未登录' ? '' : e.message); }
   if (me?.role !== 'admin') return showLogin('请使用管理员账号登录');
+  const canManageTitles = me.canManageTitles === true;
+  $('nav').innerHTML = Object.entries(routes).filter(([key]) => key !== 'titles' || canManageTitles).map(([key,[title,short,symbol,href]]) =>
+    `<a href="${href || (key === 'overview' ? '/admin' : '/admin/' + key)}" ${key === page ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${title}</span><small>${short}</small></a>`).join('');
   $('identity').innerHTML = `${avatar(me.username)}<span>${esc(me.username)}</span>${badge('管理员', 'teal')}`;
   $('app').hidden = false;
   $('boot').hidden = true;
+  if (page === 'titles' && !canManageTitles) {
+    $('reload').hidden = true;
+    problem(Error('只有主账号可以管理定制称号'));
+    return;
+  }
   const {mount} = await import(`/admin/${page === 'vocabulary' ? 'content' : page}.js`);
   const refresh = mount(me, page);
   $('reload').onclick = () => busy($('reload'), refresh);

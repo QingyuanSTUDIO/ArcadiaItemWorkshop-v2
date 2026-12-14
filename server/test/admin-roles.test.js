@@ -62,6 +62,51 @@ async function start(t, configuredName) {
   return { api, owner, register, login, role, appoint };
 }
 
+test('only the primary admin can assign one custom title per account and revoke it everywhere', async t => {
+  const { api, owner, appoint } = await start(t);
+  const editor = await appoint('editor', '192.0.2.2');
+  const manage = '/api/admin/titles';
+  const setFor = `${manage}/${editor.id}`;
+  const playerTitle = '/api/auth/title';
+  const chat = '/api/chat/messages';
+  const first = { name: '裂隙指挥官', quality: '史诗' };
+  assert.equal((await api('/api/auth/me', owner)).user.canManageTitles, true);
+  assert.equal((await api('/api/auth/me', editor)).user.canManageTitles, undefined);
+  await api(manage, editor, undefined, 403);
+  await api(setFor, editor, first, 403);
+  await api(setFor, owner, { name: '阿卡狄亚管理员', quality: '至高' }, 400);
+  await api(setFor, owner, { name: 'x'.repeat(25), quality: '至高' }, 400);
+  await api(setFor, owner, { name: '测试\u202e', quality: '至高' }, 400);
+  await api(setFor, owner, { name: '测试', quality: '错误品级' }, 400);
+  const { customTitle } = await api(setFor, owner, first);
+  const mine = await api(`${manage}/${owner.id}`, owner, { name: '星轨监察者', quality: '至高' });
+  assert.equal(mine.customTitle.name, '星轨监察者');
+  assert.deepEqual((await api(`${manage}?q=${encodeURIComponent('裂隙')}`, owner)).users.map(user => user.customTitle), [customTitle]);
+  await api(playerTitle, owner, { titleId: customTitle.id }, 403);
+  await api(playerTitle, editor, { titleId: 'quest-300' }, 403);
+  await api(playerTitle, editor, { titleId: customTitle.id });
+  const posted = (await api(chat, editor, { content: '频道签到' }, 201)).message;
+  const anonymous = (await api(chat, editor, { content: '匿名签到', anonymous: true }, 201)).message;
+  assert.deepEqual(posted.titleDetails, customTitle);
+  assert.equal(anonymous.titleDetails, undefined);
+  assert.equal(anonymous.userId, undefined);
+  const renamed = (await api(setFor, owner, { name: '裂隙守望者', quality: '传说' })).customTitle;
+  assert.equal(renamed.id, customTitle.id);
+  const holdings = await api(`${users}/${editor.id}/titles`, editor);
+  assert.deepEqual(holdings.titleDetails, renamed);
+  assert.equal(holdings.titles.filter(title => title.category === 'custom').length, 1);
+  assert.ok(holdings.titles.every(title => title.unlocked));
+  const readPost = async () => (await api(chat, owner)).messages.find(message => message.id === posted.id);
+  assert.deepEqual((await readPost()).titleDetails, renamed);
+  await api(setFor, editor, { remove: true }, 403);
+  assert.equal((await api(setFor, owner, { remove: true })).customTitle, null);
+  assert.notEqual((await api('/api/auth/me', editor)).user.creator.titleDetails.id, customTitle.id);
+  assert.equal((await readPost()).titleDetails.id, 'traveler');
+  const reissued = (await api(setFor, owner, first)).customTitle;
+  assert.notEqual(reissued.id, customTitle.id);
+  assert.equal((await readPost()).titleDetails.id, 'traveler');
+});
+
 test('the default primary account appoints and removes admins without losing self protection', async t => {
   const { api, owner, register, login, role } = await start(t);
   const player = await register('editor', '192.0.2.2');

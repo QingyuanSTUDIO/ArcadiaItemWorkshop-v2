@@ -1,19 +1,22 @@
+import { randomUUID } from 'node:crypto';
+import { achievementTitles } from './titles.js';
+
 const titles = [
-  { name: '万界旅者', quality: '普通', condition: '拥有账号', flag: 0 },
-  { name: '位面商人', quality: '非凡', condition: '发布至少 1 件作品', flag: 1 },
-  { name: '人气匠人', quality: '史诗', condition: '已发布作品累计获得 10 个赞', flag: 2 },
-  { name: '万界供应商', quality: '传说', condition: '已发布作品被 100 位不同用户收录', flag: 4 },
+  { id: 'traveler', name: '万界旅者', quality: '普通', condition: '拥有账号', flag: 0 },
+  { id: 'workshop-publish', name: '位面商人', quality: '非凡', condition: '发布至少 1 件作品', flag: 1 },
+  { id: 'workshop-likes', name: '人气匠人', quality: '史诗', condition: '已发布作品累计获得 10 个赞', flag: 2 },
+  { id: 'workshop-collectors', name: '万界供应商', quality: '传说', condition: '已发布作品被 100 位不同用户收录', flag: 4 },
 ];
-const administrator = { name: '阿卡狄亚管理员', quality: '至高', condition: '仅限管理员', flag: 0 };
+const administrator = { id: 'administrator', name: '阿卡狄亚管理员', quality: '至高', condition: '仅限管理员', flag: 0 };
+const knownTitles = [...titles, administrator, ...achievementTitles];
+const byId = new Map(knownTitles.map(title => [title.id, title]));
+const byName = new Map(knownTitles.map(title => [title.name, title]));
+export const isSystemTitleName = name => byName.has(name);
+const publicTitle = ({ id, name, quality }) => ({ id, name, quality });
 
 function unlockedTitles({ role, creator_flags = 0 }) {
   const choices = role === 'admin' ? [...titles, administrator] : titles;
-  return choices.map(({ flag, ...title }) => ({ ...title, unlocked: !flag || Boolean(creator_flags & flag) }));
-}
-
-export function equippedTitle(user) {
-  const available = unlockedTitles(user).filter(title => title.unlocked);
-  return available.find(title => title.name === user.equipped_title)?.name || available.at(-1).name;
+  return choices.map(({ flag, ...title }) => ({ ...title, category: 'workshop', unlocked: !flag || Boolean(creator_flags & flag) }));
 }
 
 export function installCreatorTitles(db) {
@@ -51,8 +54,9 @@ export function installCreatorTitles(db) {
       CREATE TRIGGER IF NOT EXISTS creator_collect AFTER INSERT ON workshop_collectors BEGIN
         ${unlock} AND id = (SELECT author_id FROM worldbook_entries WHERE id = NEW.entry_id) AND (creator_flags & 4) = 0;
       END;
-      CREATE TRIGGER IF NOT EXISTS creator_role AFTER UPDATE OF role ON users WHEN NEW.role <> OLD.role BEGIN
-        UPDATE users SET equipped_title = '' WHERE id = NEW.id AND (NEW.role = 'admin' OR equipped_title = '${administrator.name}');
+      DROP TRIGGER IF EXISTS creator_role;
+      CREATE TRIGGER creator_role AFTER UPDATE OF role ON users WHEN NEW.role <> OLD.role BEGIN
+        UPDATE users SET equipped_title = '' WHERE id = NEW.id AND (NEW.role = 'admin' OR equipped_title IN ('${administrator.id}', '${administrator.name}'));
       END;
     `);
   }).immediate();
@@ -61,18 +65,80 @@ export function installCreatorTitles(db) {
 export function createCreatorStore(db) {
   const account = db.prepare('SELECT role, creator_flags, equipped_title FROM users WHERE id = ?');
   const totals = db.prepare('SELECT published, likes, downloads, collectors FROM creator_totals WHERE author_id = ?');
-  const equip = db.transaction((id, name) => {
+  const progress = db.prepare('SELECT metric, total FROM title_progress WHERE user_id = ?');
+  const metric = db.prepare('SELECT total FROM title_progress WHERE user_id = ? AND metric = ?').pluck();
+  const custom = db.prepare('SELECT id, name, quality FROM user_custom_titles WHERE user_id = ?');
+  const search = db.prepare(`SELECT u.id, u.username, t.id AS customId, t.name, t.quality
+    FROM users u LEFT JOIN user_custom_titles t ON t.user_id = u.id
+    WHERE instr(lower(u.username), lower(@query)) OR instr(lower(t.name), lower(@query))
+    ORDER BY t.id IS NULL, u.username COLLATE NOCASE, u.id LIMIT 50`);
+  const setEquipped = db.prepare('UPDATE users SET equipped_title = ? WHERE id = ?');
+  function equipped(id, user) {
+    const choice = user.equipped_title;
+    const builtIn = unlockedTitles(user).filter(title => title.unlocked);
+    const selected = builtIn.find(title => title.id === choice || title.name === choice);
+    if (selected) return publicTitle(selected);
+    const rule = byId.get(choice);
+    if (rule?.metric && metric.get(id, rule.metric) >= rule.target) return publicTitle(rule);
+    if (choice?.startsWith('custom-')) {
+      const title = custom.get(id);
+      if (title?.id === choice) return title;
+    }
+    return publicTitle(builtIn.at(-1));
+  }
+  function choices(id, user) {
+    const counts = new Map(progress.all(id).map(row => [row.metric, row.total]));
+    const earned = achievementTitles.flatMap(({ metric, hidden, ...title }) => {
+      const count = counts.get(metric) ?? 0;
+      const unlocked = count >= title.target;
+      return hidden && !unlocked ? [] : [{ ...title, unlocked, progress: Math.min(count, title.target) }];
+    });
+    const personal = custom.get(id);
+    return [...unlockedTitles(user), ...earned, ...(personal ? [{ ...personal, category: 'custom', condition: '管理员定制', unlocked: true }] : [])];
+  }
+  const equip = db.transaction((id, value, byStableId = false) => {
     const user = account.get(id);
-    if (!user || !unlockedTitles(user).some(title => title.name === name && title.unlocked)) return false;
-    db.prepare('UPDATE users SET equipped_title = ? WHERE id = ?').run(name, id);
+    if (!user) return false;
+    const selected = choices(id, user).find(title => title.unlocked && (byStableId ? title.id : title.name) === value);
+    if (!selected) return false;
+    setEquipped.run(selected.id, id);
+    return true;
+  });
+  const updateCustom = db.prepare(`INSERT INTO user_custom_titles (user_id, id, name, quality) VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET name = excluded.name, quality = excluded.quality`);
+  const removeCustom = db.prepare('DELETE FROM user_custom_titles WHERE user_id = ?');
+  const saveCustom = db.transaction((id, title) => {
+    const user = account.get(id);
+    if (!user) return false;
+    if (title) updateCustom.run(id, `custom-${randomUUID()}`, title.name, title.quality);
+    else {
+      const previous = custom.get(id);
+      if (previous?.id === user.equipped_title) setEquipped.run('', id);
+      removeCustom.run(id);
+    }
     return true;
   });
   return {
     equipTitle: equip.immediate,
+    equipped,
+    customTitle: id => custom.get(id) ?? null,
+    searchCustomTitleUsers: query => search.all({ query }).map(({ id, username, customId, name, quality }) => ({
+      id, username, customTitle: customId ? { id: customId, name, quality } : null,
+    })),
+    saveCustomTitle: saveCustom.immediate,
+    chatTitle(row) {
+      const id = row.sender_title_id;
+      if (id?.startsWith('custom-')) {
+        const title = custom.get(row.user_id);
+        return title?.id === id ? title : publicTitle(titles[0]);
+      }
+      return publicTitle(byId.get(id) ?? byName.get(row.sender_title) ?? titles[0]);
+    },
     getCreator(id) {
       const user = account.get(id) || {};
       const stats = totals.get(id) || { published: 0, likes: 0, downloads: 0, collectors: 0 };
-      return { title: equippedTitle(user), ...stats, titles: unlockedTitles(user) };
+      const titleDetails = equipped(id, user);
+      return { title: titleDetails.name, titleDetails, ...stats, titles: choices(id, user) };
     },
   };
 }

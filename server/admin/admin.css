@@ -136,6 +136,67 @@ dialog h2 {max-width:75%}
 #person>.row:first-child {flex-wrap:nowrap}
 #personName {flex:1;max-width:none}
 #personName~.spacer {display:none}
+.title-label {--title-ink:#51646a;--title-tint:#eef2f3;display:inline-flex;align-items:center;gap:8px;max-width:100%;color:var(--title-ink)}
+.title-label[data-quality='非凡'] {--title-ink:#29734c;--title-tint:#e5f4eb}
+.title-label[data-quality='稀有'] {--title-ink:#2e65a4;--title-tint:#e6effe}
+.title-label[data-quality='史诗'] {--title-ink:#713ea2;--title-tint:#f2e7fc;--title-glow:#ae6de56b}
+.title-label[data-quality='传说'] {--title-ink:#875006;--title-tint:#fff0d7;--title-glow:#e9a42b75}
+.title-label[data-quality='神话'] {--title-ink:#745100;--title-tint:#fff2b5;--title-glow:#eebc27a0}
+.title-label[data-quality='至高'] {--title-ink:#a32232;--title-tint:#ffe7e9;--title-glow:#f36a7975}
+.title-label b {overflow-wrap:anywhere}
+.title-grade {flex:none;white-space:nowrap;border-radius:4px;padding:1px 6px;background:var(--title-tint);font-size:12px;font-weight:600}
+.account-title-details {border-top:1px solid var(--line);padding:14px 0 12px}
+.account-title-details h3,.account-title-details h4 {margin:0;font-size:14px;font-weight:650}
+.account-title-details h4 {display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.account-title-details h4 small {font-weight:400}
+.account-current-title {display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;background:var(--wash);border-radius:6px;padding:9px 11px;margin-top:8px}
+.account-current-title>span:first-child {font-size:13px;color:var(--muted)}
+.account-title-list,.title-account-list {list-style:none;margin:0;padding:0}
+.account-title-list li {display:flex;align-items:center;justify-content:space-between;gap:8px 12px;border-bottom:1px solid var(--line);padding:7px 0}
+.account-title-list li>small {white-space:nowrap;flex:none}
+.title-manager {display:grid;grid-template-columns:minmax(245px,.85fr) minmax(0,1.15fr);gap:30px;max-width:1060px;align-items:start}
+.title-directory h2,.title-editor h2 {margin-bottom:13px}
+.title-editor {border-left:1px solid var(--line);padding-left:30px}
+.title-result-count {min-height:34px;display:flex;align-items:center;padding:4px 0}
+#titleResults {max-height:540px;overflow:auto;border-bottom:1px solid var(--line)}
+.title-account {width:100%;justify-content:flex-start;text-align:left;border:0;border-top:1px solid var(--line);border-radius:0;padding:9px 10px;min-height:61px;gap:10px}
+.title-account[aria-pressed=true] {background:var(--soft);box-shadow:inset 3px 0 var(--accent)}
+.title-account:focus-visible {outline-offset:-3px}
+.title-account-copy {flex:1;display:grid;gap:4px;justify-items:start}
+.title-account-name {display:inline-flex;align-items:center;gap:6px 9px;flex-wrap:wrap;color:var(--ink)}
+.title-account>.ico {width:16px;color:var(--muted)}
+.title-account-copy small {font-size:12px}
+.title-target {display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;min-height:58px;padding:9px 0;border-block:1px solid var(--line);margin-bottom:16px}
+.title-target>.title-account-name {flex:1 1 130px}
+#titleFields {min-inline-size:0;margin:0;padding:0;border:0;display:grid;gap:14px}
+.title-name-field {position:relative}
+#titleLength {position:absolute;top:0;right:0}
+#titleLength.title-over-limit {color:var(--red)}
+#titleName[aria-invalid=true] {border-color:var(--red)}
+.title-preview {background:var(--wash);border:1px solid var(--line);border-radius:6px;min-height:94px;padding:10px 13px;display:grid;gap:5px}
+#titlePreview {display:flex;align-items:center;justify-content:center;gap:8px;min-height:47px}
+#titlePreview>.ico {color:var(--muted)}
+#titlePreview .title-label {padding:5px 9px;font-size:17px;border-radius:5px;background:var(--title-tint)}
+#titlePreview .title-label:is([data-quality='史诗'],[data-quality='传说'],[data-quality='神话'],[data-quality='至高']) {box-shadow:0 0 12px var(--title-glow);text-shadow:0 0 7px var(--title-glow)}
+#titlePreview .title-grade {border-left:1px solid currentColor;border-radius:0;background:transparent;padding:0 0 0 7px;text-shadow:none}
+#titleError:empty {display:none}
+#titleFields footer {border-top:1px solid var(--line);padding-top:14px;margin-top:0;flex-wrap:wrap;justify-content:space-between}
+#titleSave {margin-left:auto}
+@media(max-width:740px) {
+  .title-manager {grid-template-columns:minmax(0,1fr);gap:14px}
+  .title-directory h2,.title-editor h2 {margin-bottom:9px}
+  .title-editor {border-left:0;padding-left:0}
+  .title-result-count {min-height:30px}
+  #titleResults {max-height:172px}
+  .title-account {min-height:57px;padding-block:7px}
+  .title-directory .search {max-width:none}
+  .title-target {min-height:48px;padding-block:6px;margin-bottom:10px}
+  #titleFields {gap:10px}
+  #titleFields footer {padding-top:8px}
+  #titleFields :is(button,input,select) {scroll-margin-bottom:calc(74px + env(safe-area-inset-bottom))}
+  .title-preview {min-height:76px;padding:8px 11px;gap:4px}
+  #titlePreview {min-height:34px}
+}
 dialog p,dialog label {margin:16px 0}
 dialog p {color:var(--muted)}
 dialog dl {display:grid;grid-template-columns:auto 1fr;gap:10px 20px;margin:20px 0}

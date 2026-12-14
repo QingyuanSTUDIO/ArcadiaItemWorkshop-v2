@@ -3,6 +3,7 @@ import { validatePersonalSnapshot, validateProductPackage } from './workshop-voc
 import { DISPLAY_LIMITS, LORE_LIMITS, validateText } from './product-text.js';
 import { ValidationError } from './validation.js';
 import { entryTimestamp } from './workshop.js';
+import { questRanks } from './titles.js';
 
 const ARCHIVE_ID = /^[A-Za-z0-9_.-]{1,96}$/;
 const MAX_RECORD_BYTES = 64 * 1024;
@@ -120,11 +121,13 @@ export function validateArchiveRequest(body, username, vocabulary) {
 
 export function validateQuestClaim(body) {
   plainObject(body, '请求体');
-  exactKeys(body, ['questId', 'reward', 'title'], '请求体');
+  exactKeys(body, ['questId', 'reward', 'title', 'rank', 'completion'], '请求体');
   check(typeof body.questId === 'string' && /^[a-f0-9]{32}$/.test(body.questId), 'questId 必须是 32 位小写十六进制字符串');
   check(Number.isSafeInteger(body.reward) && body.reward >= 1 && body.reward <= 99_999, 'reward 必须是 1 至 99999 的整数');
   const title = boundedText(body.title, 'title', 80, { safe: true });
-  return { questId: body.questId, reward: body.reward, title };
+  check(body.rank === undefined || questRanks.includes(body.rank), 'rank 不是有效的任务等级');
+  check(body.completion === undefined || ['system', 'manual'].includes(body.completion), 'completion 不是有效的完成方式');
+  return { questId: body.questId, reward: body.reward, title, rank: body.rank ?? '', completion: body.completion ?? '' };
 }
 
 export function installAccountData(db) {

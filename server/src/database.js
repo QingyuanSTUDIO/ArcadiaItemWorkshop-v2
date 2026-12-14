@@ -7,7 +7,8 @@ import { parseWorkshopPackage, productCategory, validateWorkshopContent } from '
 import { createWorkshopVocabularyStore, installWorkshopVocabulary } from './workshop-vocabulary-store.js';
 import { createLicenseUpdates } from './license-updates.js';
 import { createWorkshop, entryTimestamp, installWorkshopInteractions, isWorkshopQueue } from './workshop.js';
-import { createCreatorStore, equippedTitle, installCreatorTitles } from './creator.js';
+import { createCreatorStore, installCreatorTitles } from './creator.js';
+import { installTitleProgress } from './titles.js';
 import { createPointStore, MAX_POINTS } from './points.js';
 import { createDefaultItemStore, installDefaultItems } from './default-items.js';
 import { createResidentEntryStore, installResidentEntries } from './resident-entries.js';
@@ -298,7 +299,7 @@ export function openDatabase(filename) {
     db.exec('ALTER TABLE point_redemption_payouts ADD COLUMN repeat_redemption INTEGER NOT NULL DEFAULT 0 CHECK(repeat_redemption IN (0, 1))');
   }
   const chatColumns = db.pragma('table_info(chat_messages)').map(column => column.name);
-  for (const column of ['anonymous_number', 'sender_name', 'sender_title', 'persona', 'world', 'terminal']) {
+  for (const column of ['anonymous_number', 'sender_name', 'sender_title', 'sender_title_id', 'persona', 'world', 'terminal']) {
     if (!chatColumns.includes(column)) db.exec(`ALTER TABLE chat_messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
   }
   db.exec(`UPDATE users SET chat_sent_at = COALESCE((SELECT MAX(created_at) FROM chat_messages WHERE user_id = users.id), '')
@@ -316,6 +317,7 @@ export function openDatabase(filename) {
   installWorkshopFacets(db);
   installWorkshopInteractions(db);
   installAccountData(db);
+  installTitleProgress(db);
   installCreatorTitles(db);
   installDefaultItems(db);
   installResidentEntries(db);
@@ -360,11 +362,11 @@ export function createRepository(db, reportLimit = 5) {
       authorId: source.authorId, label: source.label };
   });
   const vocabulary = createWorkshopVocabularyStore(db);
-  const workshop = createWorkshop(db, entryRow, points, vocabulary.read);
+  const creators = createCreatorStore(db);
+  const workshop = createWorkshop(db, entryRow, points, vocabulary.read, creators.equipped);
   const archive = createArchiveStore(db, workshop);
   const defaultItems = createDefaultItemStore(db, vocabulary.read);
   const residentEntries = createResidentEntryStore(db);
-  const creators = createCreatorStore(db);
   const terminalFor = id => String(createHash('sha256').update(id).digest().readUInt32BE() % 1000000).padStart(6, '0');
   const chatSelect = `SELECT m.*, u.username, u.chat_active_at, u.role AS author_role, u.chat_muted_until
     FROM chat_messages m JOIN users u ON u.id = m.user_id`;
@@ -376,9 +378,10 @@ export function createRepository(db, reportLimit = 5) {
     // The same allowlist covers public lists, send responses and both reactions.
     if (message.anonymous) return { ...message, username: `匿名旅者 #${row.anonymous_number}` };
     const lastActive = Date.parse(row.chat_active_at);
+    const titleDetails = creators.chatTitle(row);
     return { ...message, activeMinutes: Number.isFinite(lastActive) ? Math.max(0, Math.min(10080, Math.floor((Date.now() - lastActive) / 60000))) : null,
       userId: row.user_id, username: row.sender_name || row.username, authorRole: row.author_role,
-      title: row.sender_title || '万界旅者', persona: row.persona, world: row.world, terminal: row.terminal || terminalFor(row.user_id),
+      title: titleDetails.name, titleDetails, persona: row.persona, world: row.world, terminal: row.terminal || terminalFor(row.user_id),
       muted: Date.parse(row.chat_muted_until) > Date.now(), active: Date.now() - lastActive < 20 * 60 * 1000 };
   };
   const adminChatRow = row => ({ ...chatRow(row), userId: row.user_id, username: row.username, authorRole: row.author_role,
@@ -520,6 +523,9 @@ export function createRepository(db, reportLimit = 5) {
     }),
     getCreator: creators.getCreator,
     equipTitle: creators.equipTitle,
+    searchCustomTitleUsers: creators.searchCustomTitleUsers,
+    saveCustomTitle: creators.saveCustomTitle,
+    getCustomTitle: creators.customTitle,
     setPoints: points.set,
     readWorkshopCommission: points.readWorkshopCommission,
     setWorkshopCommission: points.setWorkshopCommission,
@@ -580,11 +586,12 @@ export function createRepository(db, reportLimit = 5) {
       const insert = db.transaction(() => {
         const sender = chatSender.get(message.userId);
         const anonymous = message.anonymous === true;
+        const title = anonymous ? null : creators.equipped(message.userId, sender);
         db.prepare(`INSERT INTO chat_messages (id, user_id, content, created_at, updated_at,
-          anonymous_number, sender_name, sender_title, persona, world, terminal)
-          VALUES (@id, @userId, @content, @createdAt, @updatedAt, @number, @sender, @title, @persona, @world, @terminal)`)
+          anonymous_number, sender_name, sender_title, sender_title_id, persona, world, terminal)
+          VALUES (@id, @userId, @content, @createdAt, @updatedAt, @number, @sender, @title, @titleId, @persona, @world, @terminal)`)
           .run({ ...message, number: anonymous ? String(randomInt(100, 1000)) : '',
-            sender: anonymous ? '' : sender.username, title: anonymous ? '' : equippedTitle(sender),
+            sender: anonymous ? '' : sender.username, title: title?.id.startsWith('custom-') ? '' : title?.name ?? '', titleId: title?.id ?? '',
             persona: anonymous ? '' : message.persona || '', world: anonymous ? '' : message.world || '',
             terminal: anonymous ? '' : terminalFor(message.userId) });
         db.prepare('UPDATE users SET chat_sent_at = ?, chat_active_at = CASE WHEN ? THEN chat_active_at ELSE ? END WHERE id = ?')

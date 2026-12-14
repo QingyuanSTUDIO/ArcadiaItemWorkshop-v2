@@ -25,6 +25,26 @@ function privatePackage(id, name, revision = 1) {
 const workshopContent = price => JSON.stringify({ format: 'arcadia-item', version: 2,
   meta: { tags: ['魔法'], point_price: price }, item: { quality: '普通' } });
 
+test('ranked system quests count, but manual claims and replays only receive reward once', async t => {
+  const { api, alice } = await start(t);
+  const claim = (rank, expected, completion = 'system', id = questId) => api('/api/quests/claim', alice, { questId: id, reward: 20_000, title: '星海遗迹', rank, completion }, expected);
+  await claim('SSSS', 400);
+  await claim('SSS', 400, 'unknown');
+  const manualId = 'f'.repeat(32);
+  const manual = await claim('SSS', 200, 'manual', manualId);
+  assert.equal(manual.points, 20_000);
+  assert.equal(manual.creator.titles.find(title => title.id === 'quest-sss-first').unlocked, false);
+  assert.equal((await claim('SSS', 200, 'system', manualId)).alreadyClaimed, true);
+  const { creator } = await claim('SSS');
+  const rankTitle = creator.titles.find(title => title.id === 'quest-sss-first');
+  assert.equal(rankTitle.unlocked, true);
+  assert.equal(rankTitle.progress, 1);
+  assert.equal((await claim('E')).alreadyClaimed, true);
+  assert.equal((await claim('SSS')).creator.titles.find(title => title.id === 'quest-e-20').progress, 0);
+  const equipped = await api('/api/auth/title', alice, { titleId: rankTitle.id });
+  assert.deepEqual(equipped.user.creator.titleDetails, { id: rankTitle.id, name: '越级接单', quality: '史诗' });
+});
+
 test('private packages and incomplete drafts are account-isolated, revisioned, removable and restorable', async t => {
   const { api, alice, bob } = await start(t);
   await api(`${archive}?kind=private`, '', undefined, 401);
@@ -141,11 +161,12 @@ test('ledger records set, collect, free collect, redeem and refund once; quests 
 
   const claims = await Promise.all([quest(5), quest(5)]);
   assert.deepEqual(claims.map(result => result.alreadyClaimed).sort(), [false, true]);
-  assert.deepEqual(await api('/api/quests/claim', bob, { questId, reward: 999, title: '改写重试' }),
-    { points: 93, alreadyClaimed: true });
+  const { creator, ...retry } = await api('/api/quests/claim', bob, { questId, reward: 999, title: '改写重试' });
+  assert.deepEqual(retry, { points: 93, alreadyClaimed: true });
+  assert.equal(creator.titles.find(entry => entry.id === 'quest-10').progress, 0);
   // A quest id is scoped by account, not globally.
   assert.deepEqual(await api('/api/quests/claim', alice, { questId, reward: 2, title: 'Alice 探索' }),
-    { points: 14, alreadyClaimed: false });
+    { points: 14, alreadyClaimed: false, creator: (await api('/api/auth/me', alice)).user.creator });
 
   const maxQuest = 'b'.repeat(32);
   await api('/api/auth/points', bob, { points: MAX_POINTS - 2 });
@@ -153,7 +174,7 @@ test('ledger records set, collect, free collect, redeem and refund once; quests 
   assert.equal((await api('/api/auth/me', bob)).user.points, MAX_POINTS - 2);
   await api('/api/auth/points', bob, { points: 2 });
   assert.deepEqual(await api('/api/quests/claim', bob, { questId: maxQuest, reward: 3, title: '重试成功' }),
-    { points: 5, alreadyClaimed: false });
+    { points: 5, alreadyClaimed: false, creator: (await api('/api/auth/me', bob)).user.creator });
 
   const page = await api(`${archive}?kind=ledger&limit=100`, bob);
   assert.equal(page.total, 9);

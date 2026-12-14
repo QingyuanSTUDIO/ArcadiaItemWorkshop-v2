@@ -1,9 +1,24 @@
-import { $, api, avatar, badge, busy, confirmAction, date, durationOptions, empty, esc, icon, notify, pager } from './shell.js';
+import { $, api, avatar, badge, busy, confirmAction, date, durationOptions, empty, esc, icon, notify, pager, titleLabel } from './shell.js';
 
 const realIp = user => !user.last_ip || /^(?:unknown$|(?:\:\:ffff\:)?127\.|::1$)/i.test(user.last_ip) ? '' : user.last_ip;
 function status(user) {
   return [user.account_banned && badge('账号封禁','red'), user.ip_banned && badge('IP 封禁','red'), user.chat_muted && badge('禁言中','amber')].filter(Boolean).join(' ') || badge('正常','teal');
 }
+const titleCategories = new Map([['workshop','工坊'], ['chat','聊天'], ['quest','任务'], ['custom','定制']]);
+async function readTitles(userId, panel) {
+  try {
+    const {titleDetails, titles} = await api(`admin/users/${encodeURIComponent(userId)}/titles`);
+    if (!panel.isConnected) return;
+    panel.innerHTML = `<div class="account-current-title"><span>当前佩戴</span>${titleDetails ? titleLabel(titleDetails) : '<small>未佩戴</small>'}</div>
+      <h4>已解锁称号 <small>${titles.length} 个</small></h4>
+      ${titles.length ? `<ul class="account-title-list">${titles.map(t => `<li>${titleLabel(t)}<small>${titleCategories.get(t.category) || '其他'}</small></li>`).join('')}</ul>` : '<small>暂无已解锁称号</small>'}`;
+  } catch (error) {
+    if (!panel.isConnected) return;
+    panel.textContent = `无法读取称号：${error.message}`;
+    panel.setAttribute('role', 'alert');
+  }
+}
+
 export function mount(me) {
   let users = [], rows = [], offset = 0, canManageRoles = false;
   const size = 15;
@@ -51,6 +66,9 @@ export function mount(me) {
     dlg.innerHTML = `<div class="row">${avatar(u.username)}<h2 id="personName">${esc(u.username)}</h2>${badge(self ? '当前账号' : admin ? '管理员' : '玩家','iris')}<div class="spacer"></div><button id="close" class="plain icon" aria-label="关闭">${icon('X')}</button></div>
       <dl><dt>账号状态</dt><dd>${status(u)}</dd><dt>最近 IP</dt><dd>${esc(ip) || '暂无记录'}</dd><dt>注册时间</dt><dd>${date(u.created_at)}</dd><dt>最后更新</dt><dd>${date(u.updated_at)}</dd>
       ${u.account_banned ? `<dt>账号封禁至</dt><dd>${date(u.ban_until)}</dd>` : ''}${u.ip_banned ? `<dt>IP 封禁至</dt><dd>${date(u.ip_ban_until)}</dd>` : ''}</dl>
+      <section class="account-title-details" aria-labelledby="accountTitlesHeading">
+        <h3 id="accountTitlesHeading">称号</h3><div id="accountTitles" aria-live="polite"><small>正在读取称号…</small></div>
+      </section>
       ${!u.account_bannable ? `<p class="hint">${self ? '不能降级或封禁自己的账号。' : '只有主账号可以任免管理员或管理其账号和 IP 的封禁。'}</p>` : `
         ${canManageRoles ? `<div class="row separated"><strong>角色权限</strong><div class="spacer"></div><button id="setRole">${icon('UserCog')}设为${admin ? '普通用户' : '管理员'}</button></div>` : ''}
         <div class="row separated"><strong>封禁时长</strong><div class="spacer"></div><select id="duration" aria-label="封禁时长">${durationOptions}</select></div>
@@ -59,6 +77,7 @@ export function mount(me) {
         <div id="manageError" role="alert"></div>`}`;
     $('close').onclick = () => dlg.close();
     dlg.showModal();
+    readTitles(u.id, $('accountTitles'));
     if (!u.account_bannable) return;
     const execute = (button, path, data, description, danger) => busy(button, async () => {
       if (!await confirmAction(`${button.textContent}？`, description, button.textContent, danger)) return;

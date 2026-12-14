@@ -148,14 +148,14 @@ export function createPointStore(db, readRedeemSource) {
 
   const redeemLabel = db.prepare("SELECT label FROM point_ledger WHERE user_id = ? AND kind = 'redeem' AND reference_id = ?").pluck();
   const claim = db.prepare('SELECT 1 FROM quest_claims WHERE user_id = ? AND quest_id = ?');
-  const questInsert = db.prepare(`INSERT INTO quest_claims(user_id, quest_id, reward, title, created_at)
-    VALUES (@userId, @questId, @reward, @title, @createdAt)`);
-  const claimQuest = db.transaction((userId, questId, reward, title) => {
+  const questInsert = db.prepare(`INSERT INTO quest_claims(user_id, quest_id, reward, title, created_at, rank, completion)
+    VALUES (@userId, @questId, @reward, @title, @createdAt, @rank, @completion)`);
+  const claimQuest = db.transaction((userId, questId, reward, title, rank = '', completion = '') => {
     if (claim.get(userId, questId)) return { points: balance.get(userId).points, alreadyClaimed: true };
     const result = addReward.get({ userId, reward, maximum: MAX_POINTS - reward });
     if (!result) return { kind: 'overflow' };
     const createdAt = new Date().toISOString();
-    questInsert.run({ userId, questId, reward, title, createdAt });
+    questInsert.run({ userId, questId, reward, title, createdAt, rank, completion });
     appendLedger(userId, 'quest', reward, result.points, title, questId);
     return { points: result.points, alreadyClaimed: false };
   });

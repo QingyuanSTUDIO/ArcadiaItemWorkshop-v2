@@ -1,4 +1,4 @@
-# ArcadiaItemWorkshop v2 Server 2.22.0
+# ArcadiaItemWorkshop v2 Server 2.23.0
 
 阿卡狄亚物品创意工坊的 SQLite API 底座，面向 Debian 12 + 宝塔 Nginx 部署。
 
@@ -199,7 +199,13 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **发布和修改**：向根路径 POST 条目，`content` 是字符串，v2 商品使用 JSON 字符串，`meta.tags` 最多 20 个不重复的固定标签，`item.quality` 须为八档品质之一；保留历史文本兼容。新建建议传 `createOnly: true`，修改须为原作者，带回 `id`、`uid`、`worldbookName` 及 `ifUpdatedAt: 原 updatedAt`，冲突返回 409。仅原作者可 `DELETE /api/worldbook/workshop/:id`。
 - **互动**：`POST /api/worldbook/workshop/:id/like`、`/dislike` 同选取消、异选切换；`/report` 每账号一次，累计 10 次转入待审。`/download` 统计下载，独立收录人数按用户去重。
 - **收录**：`POST /api/worldbook/workshop/:id/collect` 提交 `{free, expectedPrice, ifUpdatedAt}`，`free` 为布尔值。首次收录检查上架状态、版本和 `meta.point_price`，付费收录与扣分、保存快照、计数在同一事务内完成；余额不足返回 402，版本或价格变化返回 409。重复收录返回原快照和 `alreadyOwned: true`，不重复扣分，即使原作修改或删除也不覆盖快照。
-- `GET /api/auth/me` 返回当前账号的 `points` 和 `creator`。`POST /api/auth/points` 设置本人积分（0 至 999999999）。`POST /api/auth/title` 以 `{title}` 佩戴已解锁称号。作品数、点赞、下载和去重收录人数按已发布作品统计。公开留言保留发布时的身份快照，匿名留言不公开账号信息。
+- `GET /api/auth/me` 返回当前账号的 `points` 和 `creator`。`POST /api/auth/points` 设置本人积分（0 至 999999999）。作品数、点赞、下载和去重收录人数按已发布作品统计。
+
+### 成就与定制称号
+
+- `creator.titles` 列出可见称号和解锁进度，`creator.titleDetails` 描述正在佩戴的称号。`POST /api/auth/title` 优先使用 `{titleId}` 佩戴已解锁称号，兼容旧客户端的 `{title}`。
+- 频道发言与首次成功领取系统任务奖励计入成就。手动完成、证据不足后人工确认以及没有完成方式的旧任务不计入。升级时补计数据库仍保留的历史发言；后续清理聊天不减少已累计的进度。
+- 后台「用户管理」可查看用户持有和佩戴的称号。「称号管理」(`/admin/titles`) 仅对配置的主管理员开放，每个账号最多一个定制称号，可修改或撤回。公开留言保留发送时的身份快照，已佩戴的定制称号改名或撤回后同步更新；匿名留言不公开账号或称号。
 
 ### 作者收益、兑换与退款
 
@@ -239,7 +245,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。兑换权的版本核对与更新走下述独立接口，不修改此档案接口。
 - **积分流水**：`kind:"ledger"` 只读，单条为 `{id,kind,amount,balance,label,createdAt}`，按最新优先。`kind` 为 `set`、`collect`、`redeem`、`refund`、`quest`、`workshop_sale`；`amount` 是带符号的实际狄隆变动，免费收录记录为 0。作者收益记为正数，手动设置本人狄隆只追加 `set`，不修改既有流水。流水和对应余额在同一 SQLite 事务写入；可选兑换标签通过 `/api/auth/redeem` 的 `label` 传入，退款沿用原兑换标签。
 - **修订与删除**。向 `POST /api/archive` 新建时传 `expectedRevision:0`，更新时传当前归档修订号。成功后修订号加一。删除时传 `{kind,id,expectedRevision,remove:true}`。更新和删除可额外传 `ifUpdatedAt`，值为上次读取的 `updatedAt` 原文。建议两者一起提交，以识别另一台设备删除后用同一 ID 重建且修订号相同的记录。任一条件不匹配时返回 409，请刷新后核对。删除后用 `expectedRevision:0` 重建，不带 `ifUpdatedAt`。归档 ID 允许 1–96 位 ASCII 字母、数字、点、下划线或短横线。`license` 和 `ledger` 只读。
-- **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 必须为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。返回 `{points,alreadyClaimed}`；同账号同 `questId` 幂等。若余额上限 999999999 会被奖励突破，返回 409 且不写领取记录、不改变余额，之后可安全重试。
+- **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 必须为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。可选 `rank` 为 E 至 SSS 中的任务等级，`completion` 为 `system` 或 `manual`，由前端报告。仅首次成功领取 `system` 任务才累计称号进度。返回 `{points,alreadyClaimed,creator}`；同账号同 `questId` 幂等。若余额上限 999999999 会被奖励突破，返回 409 且不写领取记录、不改变余额，之后可安全重试。
 
 ### 已收录兑换权版本核对与更新
 
