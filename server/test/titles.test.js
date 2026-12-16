@@ -17,8 +17,8 @@ function fixture(t) {
   return { db, repo, title, chat, claim };
 }
 
-test('quest title counts use successful unique claims and the originally reported rank', t => {
-  const { db, title, claim } = fixture(t);
+test('quest stats and titles use unique system completions and the originally reported rank', t => {
+  const { db, repo, title, claim } = fixture(t);
   assert.equal(claim(1001, 'E', 'first', 'manual').alreadyClaimed, false);
   assert.equal(claim(1002, 'SSS', 'first', 'manual').alreadyClaimed, false);
   assert.equal(claim(1002, 'SSS').alreadyClaimed, true);
@@ -37,7 +37,13 @@ test('quest title counts use successful unique claims and the originally reporte
   assert.equal(title('quest-sss-first').unlocked, false);
   claim(301, 'SSS');
   assert.equal(title('quest-sss-first').unlocked, true);
+  const stats = { total: 301, unranked: 280, byRank: { E: 20, D: 0, C: 0, B: 0, A: 0, S: 0, SS: 0, SSS: 1 } };
+  assert.deepEqual(repo.getCreator('first').questStats, stats);
+  assert.equal(title('quest-300').progress, 300);
   db.prepare('DELETE FROM quest_claims WHERE user_id = ?').run('first');
+  installTitleProgress(db);
+  assert.deepEqual(repo.getCreator('first').questStats, stats);
+  assert.equal(repo.getCreator('early').questStats.total, 0);
   assert.equal(title('quest-300').unlocked, true);
   assert.equal(title('quest-10', 'early').progress, 0);
 });
@@ -68,6 +74,23 @@ test('chat counts persist through message cleanup and hidden title requires task
   assert.equal(db.prepare("SELECT total FROM title_progress WHERE user_id = 'first' AND metric = 'chat'").pluck().get(), 1000);
 });
 
+test('all eight system ranks stay separate across retries, users and unranked records', t => {
+  const { repo, claim } = fixture(t);
+  const byRank = { E:1, D:2, C:3, B:4, A:5, S:6, SS:7, SSS:8 };
+  let id = 0;
+  for (const [rank, count] of Object.entries(byRank)) {
+    for (let i = 0; i < count; i++) {
+      claim(++id, rank);
+      claim(id, 'E');
+    }
+    claim(++id, rank, 'first', 'manual');
+    claim(id, rank, 'early', '');
+  }
+  claim(++id);
+  assert.deepEqual(repo.getCreator('first').questStats, { total: 37, byRank, unranked: 1 });
+  assert.equal(repo.getCreator('early').questStats.total, 0);
+});
+
 test('legacy records backfill once without inventing ranks or first-message chronology', t => {
   const db = new Database(':memory:');
   t.after(() => db.close());
@@ -80,7 +103,24 @@ test('legacy records backfill once without inventing ranks or first-message chro
   installTitleProgress(db);
   const counts = () => Object.fromEntries(db.prepare('SELECT metric, total FROM title_progress').all().map(row => [row.metric, row.total]));
   assert.deepEqual(counts(), { chat: 2 });
-  db.prepare('INSERT INTO quest_claims VALUES (?, ?, ?)').run('old', 'E', 'system');
+  db.prepare('INSERT INTO quest_claims(user_id, rank, completion) VALUES (?, ?, ?)').run('old', 'E', 'system');
   db.prepare('INSERT INTO chat_messages VALUES (?)').run('old');
   assert.deepEqual(counts(), { chat: 3, 'quest:E': 1, quests: 1 });
+});
+
+test('2.23 upgrade repairs missing rank counters without double counting or reclassifying old receipts', t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE users (id TEXT PRIMARY KEY, chat_sent_at TEXT);
+    INSERT INTO users VALUES ('old', '');
+    CREATE TABLE chat_messages (user_id TEXT);
+    CREATE TABLE title_progress(user_id TEXT, metric TEXT, total INTEGER, PRIMARY KEY(user_id,metric));
+    INSERT INTO title_progress VALUES ('old','quests',4), ('old','quest:E',2);
+    CREATE TABLE quest_claims (user_id TEXT, rank TEXT, completion TEXT);
+    INSERT INTO quest_claims VALUES ('old','E','system'), ('old','SS','system'), ('old','A','manual'), ('old','B','');`);
+  installTitleProgress(db);
+  installTitleProgress(db);
+  assert.deepEqual(Object.fromEntries(db.prepare('SELECT metric,total FROM title_progress').all().map(r => [r.metric, r.total])),
+    { quests: 4, 'quest:E': 2, 'quest:SS': 1 });
+  assert.equal(db.prepare('SELECT SUM(reward_pending) FROM quest_claims').pluck().get(), 0);
 });

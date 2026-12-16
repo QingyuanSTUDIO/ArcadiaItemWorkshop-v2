@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { achievementTitles } from './titles.js';
+import { achievementTitles, questRanks } from './titles.js';
 
 const titles = [
   { id: 'traveler', name: '万界旅者', quality: '普通', condition: '拥有账号', flag: 0 },
@@ -86,8 +86,8 @@ export function createCreatorStore(db) {
     }
     return publicTitle(builtIn.at(-1));
   }
-  function choices(id, user) {
-    const counts = new Map(progress.all(id).map(row => [row.metric, row.total]));
+  const progressFor = id => new Map(progress.all(id).map(row => [row.metric, row.total]));
+  function choices(id, user, counts = progressFor(id)) {
     const earned = achievementTitles.flatMap(({ metric, hidden, ...title }) => {
       const count = counts.get(metric) ?? 0;
       const unlocked = count >= title.target;
@@ -138,7 +138,13 @@ export function createCreatorStore(db) {
       const user = account.get(id) || {};
       const stats = totals.get(id) || { published: 0, likes: 0, downloads: 0, collectors: 0 };
       const titleDetails = equipped(id, user);
-      return { title: titleDetails.name, titleDetails, ...stats, titles: choices(id, user) };
+      // Use the same uncapped counters for the account and its achievements. A
+      // title's display progress stops at its target and is not a lifetime total.
+      const counts = progressFor(id);
+      const total = counts.get('quests') ?? 0;
+      const byRank = Object.fromEntries(questRanks.map(rank => [rank, counts.get(`quest:${rank}`) ?? 0]));
+      const unranked = total - Object.values(byRank).reduce((sum, n) => sum + n, 0);
+      return { title: titleDetails.name, titleDetails, ...stats, questStats: { total, byRank, unranked }, titles: choices(id, user, counts) };
     },
   };
 }

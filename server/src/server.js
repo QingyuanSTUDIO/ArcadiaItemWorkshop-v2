@@ -508,7 +508,8 @@ async function handle(req, res, direct = false) {
       const user = requireUserWithBan(req, res); if (!user) return;
       const { questId, reward, title, rank, completion } = validateQuestClaim(await readBody(req));
       const result = repository.claimQuest(user.id, questId, reward, title, rank, completion);
-      if (result.kind === 'overflow') return send(req, res, 409, { error: '奖励超过积分余额上限，未领取' });
+      if (result.kind === 'overflow') return send(req, res, 409, { error: '奖励超过积分余额上限，未领取',
+        ...(result.rewardPending ? { rewardPending: true, quest: result.quest, creator: repository.getCreator(user.id) } : {}) });
       return send(req, res, 200, { ...result, creator: repository.getCreator(user.id) });
     }
     if (req.method === 'POST' && url.pathname === '/api/auth/logout') {

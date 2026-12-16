@@ -1,4 +1,4 @@
-# ArcadiaItemWorkshop v2 Server 2.23.0
+# ArcadiaItemWorkshop v2 Server 2.24.0
 
 阿卡狄亚物品创意工坊的 SQLite API 底座，面向 Debian 12 + 宝塔 Nginx 部署。
 
@@ -204,7 +204,8 @@ proxy_set_header X-Forwarded-For $remote_addr;
 ### 成就与定制称号
 
 - `creator.titles` 列出可见称号和解锁进度，`creator.titleDetails` 描述正在佩戴的称号。`POST /api/auth/title` 优先使用 `{titleId}` 佩戴已解锁称号，兼容旧客户端的 `{title}`。
-- 频道发言与首次成功领取系统任务奖励计入成就。手动完成、证据不足后人工确认以及没有完成方式的旧任务不计入。升级时补计数据库仍保留的历史发言；后续清理聊天不减少已累计的进度。
+- 频道发言与首次确认的系统任务计入成就。系统判定后玩家点领取或核实不改变完成来源。玩家主动手动完成和没有完成方式的旧记录不计入。升级自动核对历史 `system` 记录，只补缺，不把旧 `manual` 猜成系统完成，也不减少既有进度。
+- 本人登录、刷新、领奖等响应中的 `creator.questStats` 返回跨聊天累计的 `total`、八档 `byRank`（E/D/C/B/A/S/SS/SSS）和 `unranked`。与称号共用服务端 `title_progress`，不受称号目标或本地删行影响。未评级系统任务只计总数和未评级。
 - 后台「用户管理」可查看用户持有和佩戴的称号。「称号管理」(`/admin/titles`) 仅对配置的主管理员开放，每个账号最多一个定制称号，可修改或撤回。公开留言保留发送时的身份快照，已佩戴的定制称号改名或撤回后同步更新；匿名留言不公开账号或称号。
 
 ### 作者收益、兑换与退款
@@ -245,7 +246,7 @@ proxy_set_header X-Forwarded-For $remote_addr;
 - **授权/收录快照**：`kind:"license"` 只读，返回 `{id,name,content,authorName}`；数据来自原有 `workshop_collections`，原作品下架或删除后仍保留，不重复收费或增加统计。兑换权的版本核对与更新走下述独立接口，不修改此档案接口。
 - **积分流水**：`kind:"ledger"` 只读，单条为 `{id,kind,amount,balance,label,createdAt}`，按最新优先。`kind` 为 `set`、`collect`、`redeem`、`refund`、`quest`、`workshop_sale`；`amount` 是带符号的实际狄隆变动，免费收录记录为 0。作者收益记为正数，手动设置本人狄隆只追加 `set`，不修改既有流水。流水和对应余额在同一 SQLite 事务写入；可选兑换标签通过 `/api/auth/redeem` 的 `label` 传入，退款沿用原兑换标签。
 - **修订与删除**。向 `POST /api/archive` 新建时传 `expectedRevision:0`，更新时传当前归档修订号。成功后修订号加一。删除时传 `{kind,id,expectedRevision,remove:true}`。更新和删除可额外传 `ifUpdatedAt`，值为上次读取的 `updatedAt` 原文。建议两者一起提交，以识别另一台设备删除后用同一 ID 重建且修订号相同的记录。任一条件不匹配时返回 409，请刷新后核对。删除后用 `expectedRevision:0` 重建，不带 `ifUpdatedAt`。归档 ID 允许 1–96 位 ASCII 字母、数字、点、下划线或短横线。`license` 和 `ledger` 只读。
-- **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 必须为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。可选 `rank` 为 E 至 SSS 中的任务等级，`completion` 为 `system` 或 `manual`，由前端报告。仅首次成功领取 `system` 任务才累计称号进度。返回 `{points,alreadyClaimed,creator}`；同账号同 `questId` 幂等。若余额上限 999999999 会被奖励突破，返回 409 且不写领取记录、不改变余额，之后可安全重试。
+- **任务领取**：`POST /api/quests/claim` 接受 `{questId,reward,title}`；`questId` 为 32 位小写十六进制，`reward` 为 1–99999 整数，`title` 最多 80 字。可选 `rank` 为 E 至 SSS，`completion` 为 `system` 或 `manual`，由前端报告。返回 `{points,alreadyClaimed,creator}`；报告完成方式时另返回首次记录的 `quest:{completion,rank,reward}`。同账号同 `questId` 只累计、发奖一次，重试不能改来源、等级或金额。余额将超过 999999999 时仍返回 409 且不改变余额，系统任务会先记完成和称号，返回 `rewardPending:true`、`quest` 和 `creator`；调低余额后用原 ID 重试只补发狄隆。启动时自动增加 `quest_claims.reward_pending`，旧记录默认已发放。
 
 ### 已收录兑换权版本核对与更新
 

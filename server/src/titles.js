@@ -29,6 +29,10 @@ export function installTitleProgress(db) {
     if (!claimColumns.includes('completion')) {
       db.exec(`ALTER TABLE quest_claims ADD COLUMN completion TEXT NOT NULL DEFAULT '' CHECK(completion IN ('', 'system', 'manual'))`);
     }
+    const upgradeQuests = !claimColumns.includes('reward_pending');
+    if (upgradeQuests) {
+      db.exec(`ALTER TABLE quest_claims ADD COLUMN reward_pending INTEGER NOT NULL DEFAULT 0 CHECK(reward_pending IN (0, 1))`);
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS title_progress (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       metric TEXT NOT NULL,
@@ -43,11 +47,21 @@ export function installTitleProgress(db) {
     ) WITHOUT ROWID;`);
     if (backfill) db.exec(`
       INSERT INTO title_progress SELECT user_id, 'chat', COUNT(*) FROM chat_messages GROUP BY user_id;
-      INSERT INTO title_progress SELECT user_id, 'quests', COUNT(*) FROM quest_claims WHERE completion = 'system' GROUP BY user_id;
-      INSERT INTO title_progress SELECT user_id, 'quest:' || rank, COUNT(*) FROM quest_claims
-        WHERE completion = 'system' AND rank <> '' GROUP BY user_id, rank;
     `);
-    // These counters only move on accepted inserts, never on cleanup or reads.
+    // Repair missing counts once on upgrade, without losing progress if old
+    // receipts have been pruned. Unknown/manual receipts never become system.
+    if (backfill || upgradeQuests) db.exec(`
+      INSERT INTO title_progress SELECT user_id, 'quest:' || rank, COUNT(*) FROM quest_claims
+        WHERE completion = 'system' AND rank <> '' GROUP BY user_id, rank
+        ON CONFLICT(user_id, metric) DO UPDATE SET total = MAX(total, excluded.total);
+      INSERT INTO title_progress SELECT user_id, 'quests', COUNT(*) FROM quest_claims
+        WHERE completion = 'system' GROUP BY user_id
+        ON CONFLICT(user_id, metric) DO UPDATE SET total = MAX(total, excluded.total);
+      INSERT INTO title_progress SELECT user_id, 'quests', SUM(total) FROM title_progress
+        WHERE metric LIKE 'quest:%' GROUP BY user_id
+        ON CONFLICT(user_id, metric) DO UPDATE SET total = MAX(total, excluded.total);
+    `);
+    // Count once on acceptance, never on retrying a pending payout, cleanup or reads.
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS titles_quest_claim AFTER INSERT ON quest_claims WHEN NEW.completion = 'system' BEGIN
         INSERT INTO title_progress VALUES (NEW.user_id, 'quests', 1)

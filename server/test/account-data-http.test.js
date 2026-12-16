@@ -34,7 +34,10 @@ test('ranked system quests count, but manual claims and replays only receive rew
   const manual = await claim('SSS', 200, 'manual', manualId);
   assert.equal(manual.points, 20_000);
   assert.equal(manual.creator.titles.find(title => title.id === 'quest-sss-first').unlocked, false);
-  assert.equal((await claim('SSS', 200, 'system', manualId)).alreadyClaimed, true);
+  const retry = await claim('SSS', 200, 'system', manualId);
+  assert.equal(retry.alreadyClaimed, true);
+  assert.equal(retry.quest.completion, 'manual');
+  assert.equal(retry.creator.questStats.total, 0);
   const { creator } = await claim('SSS');
   const rankTitle = creator.titles.find(title => title.id === 'quest-sss-first');
   assert.equal(rankTitle.unlocked, true);
@@ -43,6 +46,30 @@ test('ranked system quests count, but manual claims and replays only receive rew
   assert.equal((await claim('SSS')).creator.titles.find(title => title.id === 'quest-e-20').progress, 0);
   const equipped = await api('/api/auth/title', alice, { titleId: rankTitle.id });
   assert.deepEqual(equipped.user.creator.titleDetails, { id: rankTitle.id, name: '越级接单', quality: '史诗' });
+  assert.deepEqual(equipped.user.creator.questStats, { total: 1, unranked: 0, byRank: { E: 0, D: 0, C: 0, B: 0, A: 0, S: 0, SS: 0, SSS: 1 } });
+});
+
+test('a full wallet cannot block a system title; concurrent retries only pay the original amount once', async t => {
+  const { api, alice, bob } = await start(t);
+  const claim = { questId, reward: 12_000, title: '远行', rank: 'SSS', completion: 'system' };
+  await api('/api/auth/points', alice, { points: MAX_POINTS });
+  const pending = await api('/api/quests/claim', alice, claim, 409);
+  assert.equal(pending.rewardPending, true);
+  assert.equal(pending.creator.questStats.byRank.SSS, 1);
+  assert.equal(pending.creator.titles.find(t => t.id === 'quest-sss-first').unlocked, true);
+  assert.equal((await api('/api/auth/me', alice)).user.points, MAX_POINTS);
+  assert.equal((await api('/api/auth/me', bob)).user.creator.questStats.total, 0);
+  const changed = { ...claim, rank: 'E', reward: 10, completion: 'manual' };
+  await api('/api/quests/claim', alice, changed, 409);
+  await api('/api/auth/points', alice, { points: 2 });
+  const results = await Promise.all([changed, claim].map(body => api('/api/quests/claim', alice, body)));
+  assert.deepEqual(results.map(r => r.alreadyClaimed).sort(), [false, true]);
+  for (const result of results) {
+    assert.equal(result.points, 12_002);
+    assert.deepEqual(result.quest, { rank: 'SSS', completion: 'system', reward: 12_000 });
+    assert.deepEqual(result.creator.questStats, pending.creator.questStats);
+  }
+  assert.equal((await api('/api/archive?kind=ledger', alice)).items.filter(r => r.kind === 'quest').length, 1);
 });
 
 test('private packages and incomplete drafts are account-isolated, revisioned, removable and restorable', async t => {

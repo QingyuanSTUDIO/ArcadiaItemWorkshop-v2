@@ -147,17 +147,26 @@ export function createPointStore(db, readRedeemSource) {
   });
 
   const redeemLabel = db.prepare("SELECT label FROM point_ledger WHERE user_id = ? AND kind = 'redeem' AND reference_id = ?").pluck();
-  const claim = db.prepare('SELECT 1 FROM quest_claims WHERE user_id = ? AND quest_id = ?');
-  const questInsert = db.prepare(`INSERT INTO quest_claims(user_id, quest_id, reward, title, created_at, rank, completion)
-    VALUES (@userId, @questId, @reward, @title, @createdAt, @rank, @completion)`);
+  const claim = db.prepare('SELECT reward, title, rank, completion, reward_pending FROM quest_claims WHERE user_id = ? AND quest_id = ?');
+  const questInsert = db.prepare(`INSERT INTO quest_claims(user_id, quest_id, reward, title, created_at, rank, completion, reward_pending)
+    VALUES (@userId, @questId, @reward, @title, @createdAt, @rank, @completion, @pending)`);
+  const questPaid = db.prepare('UPDATE quest_claims SET reward_pending = 0 WHERE user_id = ? AND quest_id = ?');
   const claimQuest = db.transaction((userId, questId, reward, title, rank = '', completion = '') => {
-    if (claim.get(userId, questId)) return { points: balance.get(userId).points, alreadyClaimed: true };
+    const previous = claim.get(userId, questId);
+    // Replays always describe the original decision, even after a local table rollback.
+    const report = Boolean(completion);
+    if (previous) ({ reward, title, rank, completion } = previous);
+    const receipt = report ? { quest: { completion, rank, reward } } : {};
+    if (previous && !previous.reward_pending) return { points: balance.get(userId).points, alreadyClaimed: true, ...receipt };
     const result = addReward.get({ userId, reward, maximum: MAX_POINTS - reward });
-    if (!result) return { kind: 'overflow' };
-    const createdAt = new Date().toISOString();
-    questInsert.run({ userId, questId, reward, title, createdAt, rank, completion });
+    // A full wallet must not invalidate a system completion. Only the initial
+    // INSERT fires the achievement trigger; later payouts UPDATE the same row.
+    if (!result && completion !== 'system') return { kind: 'overflow' };
+    if (!previous) questInsert.run({ userId, questId, reward, title, createdAt: new Date().toISOString(), rank, completion, pending: result ? 0 : 1 });
+    if (!result) return { kind: 'overflow', rewardPending: true, ...receipt };
+    if (previous) questPaid.run(userId, questId);
     appendLedger(userId, 'quest', reward, result.points, title, questId);
-    return { points: result.points, alreadyClaimed: false };
+    return { points: result.points, alreadyClaimed: false, ...receipt };
   });
 
   const pageLedger = db.transaction((userId, offset = 0, limit = 50) => {
